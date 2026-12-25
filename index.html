@@ -630,6 +630,8 @@ body.news #menuBtn::after,body.news .helpBtn::after{content:"";position:absolute
       <p id="gpuNote"></p>
       <p>Чутливість камери</p>
       <div class="row"><input id="sens" type="range" min="0.4" max="2.5" step="0.1" value="1" aria-label="Чутливість"></div>
+      <div id="dashSet"><p>Ривок</p>
+      <div class="row" id="dashRow"><button class="btn" data-d="both">Обидва</button><button class="btn" data-d="tap">Двічі WASD</button><button class="btn" data-d="shift">Лише Shift</button></div></div>
       <p>Влучність</p>
       <div class="row"><button class="btn sw" id="aidBtn" role="switch"><i></i>Влучніші атаки</button></div>
       <p id="aidNote">Снаряд сам бере випередження й біля ворога трохи завертає. Ривок його обманює.</p>
@@ -2441,7 +2443,11 @@ const Particles = (() => {
   const w = V3();
   let seq = 0, beat = 0; /* вітер для частинок рахуємо через кадр, по половині за раз */
 
+  /* звичайний дим, курява й попіл лише прикраса: їх рідше, вони менші й прозоріші, щоб видно було ворога та удари. Пара, морок, пісок і лід лишаються, як були: вони щось означають у бою */
+  const THIN = { smoke: 1, dust: 1, ash: 1, air: 1 }; let skip = 0;
   function emit(kind, ramp, x, y, z, vx, vy, vz, life, s0, s1, opt) {
+    const thin = kind === PK.SMOKE && THIN[ramp];
+    if (thin) { if (++skip % 3 === 0) return null; s0 *= 0.85; s1 *= 0.8; }
     if (list.length >= Q.particles || !free.length) return null;
     const o = free.pop();
     o.p.set(x, y, z); o.v.set(vx, vy, vz);
@@ -2453,7 +2459,7 @@ const Particles = (() => {
     o.rot = Math.random() * 6.28; o.spin = rand(-2, 2);
     o.orbit = opt && opt.orbit || null;
     o.bounce = opt && opt.bounce || false;
-    o.alpha = opt && opt.alpha !== undefined ? opt.alpha : 1;
+    o.alpha = (opt && opt.alpha !== undefined ? opt.alpha : 1) * (thin ? 0.65 : 1); o.thin = !!thin; o.near = 1;
     o.odd = ++seq & 1;
     o.dim = Steam.puffs.length ? Steam.through(x, y, z) : 1; /* іскри й дим за паровою завісою крізь неї не світять */
     if (kind === PK.RING && Math.max(s0, s1) > 1.8 && !(vx || vy || vz)) { /* хвиля від удару в землю біжить по землі, а не стоїть аркою */
@@ -2467,6 +2473,7 @@ const Particles = (() => {
   function update(dt) {
     let n = 0;
     beat ^= 1;
+    const cm = camera.matrixWorld.elements, ex = cm[12], ey = cm[13], ez = cm[14], dx = -cm[8], dy = -cm[9], dz = -cm[10];
     const P = aPos.array, Vv = aVel.array, D = aData.array, Cc = aCol.array;
     while (n < list.length) {
       const o = list[n], p = o.p, v = o.v;
@@ -2495,12 +2502,13 @@ const Particles = (() => {
           if (p.y < h) { p.y = h; v.y *= -0.3; v.x *= 0.6; v.z *= 0.6; o.spin *= 0.5; }
         }
       }
+      if (o.thin) o.near = smooth(1.2, 3.2, (p.x - ex) * dx + (p.y - ey) * dy + (p.z - ez) * dz); /* клуб перед самим оком лише застує екран */
       const t = Math.min(1, o.age / o.life), R = o.ramp, k = (t * RN | 0) * 4, i3 = n * 3, i4 = n * 4;
       o.rot += o.spin * dt;
       P[i3] = p.x; P[i3 + 1] = p.y; P[i3 + 2] = p.z;
       Vv[i3] = v.x; Vv[i3 + 1] = v.y; Vv[i3 + 2] = v.z;
-      D[i4] = o.s0 + (o.s1 - o.s0) * t; D[i4 + 1] = o.rot; D[i4 + 2] = o.kind; D[i4 + 3] = o.cover;
-      Cc[i4] = R[k]; Cc[i4 + 1] = R[k + 1]; Cc[i4 + 2] = R[k + 2]; Cc[i4 + 3] = R[k + 3] * o.alpha * o.dim;
+      D[i4] = o.near > 0.02 ? o.s0 + (o.s1 - o.s0) * t : 0; D[i4 + 1] = o.rot; D[i4 + 2] = o.kind; D[i4 + 3] = o.cover;
+      Cc[i4] = R[k]; Cc[i4 + 1] = R[k + 1]; Cc[i4 + 2] = R[k + 2]; Cc[i4 + 3] = R[k + 3] * o.alpha * o.dim * o.near;
       n++;
     }
     g.instanceCount = n;
@@ -6874,7 +6882,7 @@ const Aid = (() => {
 })();
 /* ===================== КАМЕРА ===================== */
 const Cam = (() => {
-  const st = { yaw: 0, pitch: -0.16, shake: 0, fovKick: 0, close: 0, cut: 0, watch: null, on: null }; /* close: «приціл зблизька» з телефона, 0 звичайна камера, 1 біля плеча */
+  const st = { yaw: 0, pitch: -0.16, shake: 0, fovKick: 0, close: 0, cut: 0, over: 0, watch: null, on: null }; /* close: «приціл зблизька» з телефона, 0 звичайна камера, 1 біля плеча */
   const target = V3(), dir = V3(), want = V3(), smoothT = V3(), ro = V3();
   let dist = 5.6, inited = false;
   function rayBox(o, d, b, pad) {
@@ -6925,11 +6933,14 @@ const Cam = (() => {
     const portrait = camera.aspect < 0.9;
     target.set(p.x, p.y + (portrait ? 1.95 : 1.85), p.z);
     if (!inited) { smoothT.copy(target); inited = true; }
-    smoothT.x = damp(smoothT.x, target.x, 22, dt); smoothT.z = damp(smoothT.z, target.z, 22, dt); smoothT.y = damp(smoothT.y, target.y, 12, dt);
+    /* уперед-назад камера трохи відстає, а вбік майже ні: інакше на різкому ривку вправо воїн наїжджає на приціл */
+    { const cx = -Math.cos(st.yaw), cz = Math.sin(st.yaw), ex = target.x - smoothT.x, ez = target.z - smoothT.z, a = ex * cx + ez * cz, f = -ex * cz + ez * cx, ka = 1 - Math.exp(-75 * dt), kf = 1 - Math.exp(-22 * dt);
+      smoothT.x += cx * a * ka - cz * f * kf; smoothT.z += cz * a * ka + cx * f * kf; }
+    smoothT.y = damp(smoothT.y, target.y, 12, dt);
     dir.set(Math.sin(st.yaw) * Math.cos(st.pitch), Math.sin(st.pitch), Math.cos(st.yaw) * Math.cos(st.pitch));
     /* плече зсуває погляд убік; якщо збоку стіна, тулимось до голови */
-    let side = portrait ? 0.4 : 1.1;
-    if (st.close > 0) side = lerp(side, portrait ? 0.72 : 1.05, st.close);
+    let side = portrait ? 0.5 : 1.35;
+    if (st.close > 0) side = lerp(side, portrait ? 0.72 : 1.15, st.close);
     const room = side;
     want.set(-Math.cos(st.yaw), 0, Math.sin(st.yaw));
     walls(); chest.copy(smoothT); chest.y -= 0.75;
@@ -6969,6 +6980,9 @@ const Cam = (() => {
     if (Math.abs(camera.fov - fov) > 0.05) { camera.fov = fov; camera.updateProjectionMatrix(); }
     camera.updateMatrixWorld();
     sky.position.copy(camera.position);
+    /* воїн усе ж на прицілі (стіна збоку, стрибок): на своєму екрані він тане, щоб видно було ворога */
+    const bx = p.x - camera.position.x, bz = p.z - camera.position.z, fx = Math.sin(st.yaw), fz = Math.cos(st.yaw), off = Math.abs(-bx * fz + bz * fx), y = camera.position.y + Math.tan(st.pitch) * (bx * fx + bz * fz) - p.y;
+    st.over = damp(st.over, st.watch || y < 0 || y > 2.1 ? 0 : 1 - smooth(0, 0.18, off - (y > 1.55 ? 0.3 : 0.5)), 14, dt); if (st.over < 0.01) st.over = 0;
     see(dt);
   }
   /* дошки, що затулили воїна, тануть довкола лінії погляду: у хаті ширше, щоб видно було всю кімнату */
@@ -7213,7 +7227,7 @@ const Sight = (() => {
     /* дим, курява, язики полум'я зі спільного пулу частинок. Те, що дрібне й летить від самого воїна, його не ховає */
     for (const p of Particles.list) {
       if (p.kind !== PK.SMOKE && p.kind !== PK.FLAME) continue;
-      const t = p.age / p.life, s = p.s0 + (p.s1 - p.s0) * t, al = p.ramp[(t * 63 | 0) * 4 + 3] * p.alpha * p.cover * p.dim;
+      const t = p.age / p.life, s = p.s0 + (p.s1 - p.s0) * t, al = p.ramp[(t * 63 | 0) * 4 + 3] * p.alpha * p.cover * p.dim * p.near;
       if (al < 0.06 || s < 0.5) continue;
       if (Math.hypot(p.p.x - x, p.p.z - z) < 1.1 && (s < 1.3 || p.kind === PK.FLAME)) continue;
       world(p.p, 0, s * 0.5, al, p.kind === PK.FLAME ? 0.25 : 0.58);
@@ -7379,7 +7393,7 @@ const Sight = (() => {
   /* моя власна невидимість: на своєму екрані я напівпрозорий */
   function selfVeil() { if (selfOn) return; selfOn = true; self.u = mkVeil(); cloakAll(Me, self.u, true); renderer.compile(scene, camera); }
   const selfArm = (G) => { if (selfOn) G.traverse((m) => { if (m.isMesh) cloak(m.material, self.u); }); };
-  const sheer = (k, part, tint) => { k.u.uVh.value.set(part, tint, 1, 1); k.u.uVs.value.w = tint > 0.01 ? 2 : 0; }; let ghostK = 0;
+  const sheer = (k, part, tint, over) => { k.u.uVh.value.set(part, tint, 1, 1); k.u.uVs.value.w = tint > 0.01 || over > 0.01 ? 2 : 0; }; let ghostK = 0;
   function adopt(s) {
     const W = BODY[s], k = mkMark(); k.seat = s; k.u = mkVeil();
     const all = new Set(); W.root.traverse((m) => { if (m.isMesh && m.parent !== W.gear) all.add(m.material); });
@@ -7410,7 +7424,7 @@ const Sight = (() => {
     const t1 = Umbra.twins[1], t0 = Umbra.twins[0];
     if (dup) { const on = !!t1 && dupW.root.visible; if (on) { const p = t1.p; if (T0 >= dup.next || dup.next > T0 + 1) { dup.next = T0 + 0.05; look(dup, p.x, p.y, p.z); if (Rival.element === 16) { dup.dist /= Umbra.NUM.dim; dup.want *= 1 - smooth(FAR[0], FAR[1], dup.dist); } } ease(dup, dt); anchor(dup, p.x, p.y, p.z); dup.gone = none(dup); if (dup.gone) dupW.show(false); } else dup.fresh = true; drawLine(line2, on ? dup : null, dt); }
     if (t0 && mineW) sheer(mineDup, 0.7, 0.7);
-    if (selfOn) { ghostK = damp(ghostK, Me.st.hideT > 0 ? 1 : 0, 12, dt); sheer(self, lerp(1, 0.5, ghostK), ghostK); }
+    if (selfOn) { ghostK = damp(ghostK, Me.st.hideT > 0 ? 1 : 0, 12, dt); sheer(self, Math.min(lerp(1, 0.5, ghostK), lerp(1, 0.3, Cam.st.over)), ghostK, Cam.st.over); }
     /* манекени: один на два кроки, цього досить, щоб око не помітило затримки */
     if (Duel.on) return;
     const list = Dummies.list; turn = (turn + 1) % (list.length * 2);
@@ -15331,7 +15345,7 @@ const KEYS_PC = [
     ['W A S D', 'біг'],
     ['Миша', 'камера й приціл. Без захопленої миші: тримай кнопку й веди, або стрілки'],
     ['Space', 'стрибок, двічі: подвійний'],
-    ['Shift', 'ривок, у кожного каменя свій'],
+    ['Shift або двічі WASD', 'ривок, у кожного каменя свій. Чим саме робити ривок, вибери в налаштуваннях'],
     ['У бою', 'б\'єш, і ще дві секунди потім воїн дивиться на приціл: відступає задом, убік іде боком']
   ]],
   ['Атаки', [
@@ -17142,6 +17156,10 @@ const Input = (() => {
   const mouse = { l: false, r: false };
   let sens = 1, lockFailed = false, everLocked = false;
   const lastKey = { n: -1, t: 0 };
+  /* ривок: Shift, двічі WASD або обидва. Подвійне натискання дає той самий ривок каменя, рівно в бік натиснутої клавіші */
+  const STEP = { KeyW: [0, 1], KeyS: [0, -1], KeyA: [-1, 0], KeyD: [1, 0] }, TWICE = 250, lastStep = { c: '', t: 0 };
+  let dashBy = 'both', leap = null;
+  try { const q = localStorage.getItem('ks_dash'); if (q === 'shift' || q === 'tap') dashBy = q; } catch (e) {}
 
   const look = (dx, dy, k) => {
     Cam.st.yaw -= dx * k * sens;
@@ -17172,7 +17190,11 @@ const Input = (() => {
     keys[ev.code] = true;
     if (!App.running) return;
     if (ev.code === 'Space') inp.jump = true;
-    if (ev.code === 'ShiftLeft' || ev.code === 'ShiftRight') inp.dash = true;
+    if ((ev.code === 'ShiftLeft' || ev.code === 'ShiftRight') && dashBy !== 'tap') inp.dash = true;
+    if (STEP[ev.code] && dashBy !== 'shift') {
+      if (lastStep.c === ev.code && ev.timeStamp - lastStep.t < TWICE) { leap = STEP[ev.code]; lastStep.c = ''; }
+      else { lastStep.c = ev.code; lastStep.t = ev.timeStamp; }
+    }
     if (ev.code === 'KeyQ') inp.q = true;
     if (ev.code === 'KeyE') inp.e = true;
     if (ev.code === 'KeyV') inp.weaponPressed = true;
@@ -17229,6 +17251,7 @@ const Input = (() => {
     inp.mx = clamp(k('KeyD') - k('KeyA') + touch.x, -1, 1);
     inp.mz = clamp(k('KeyW') - k('KeyS') - touch.y, -1, 1);
     if (touch.flick) { inp.mx = touch.flick[0]; inp.mz = -touch.flick[1]; inp.dash = true; inp.plain = Touch.steady; touch.flick = null; }
+    if (leap) { inp.mx = leap[0]; inp.mz = leap[1]; inp.dash = true; leap = null; }
     const ax = k('ArrowRight') - k('ArrowLeft'), ay = k('ArrowDown') - k('ArrowUp');
     if (ax || ay) look(ax * dt, ay * dt, 2.2);
     inp.attack = mouse.l || atk;
@@ -17244,11 +17267,11 @@ const Input = (() => {
   function consume() { inp.plain = inp.jump = inp.dash = inp.q = inp.e = inp.rmbPressed = inp.attackPressed = inp.weaponPressed = false; }
   function release() {
     for (const k in keys) keys[k] = false;
-    mouse.l = mouse.r = false;
+    mouse.l = mouse.r = false; leap = null; lastStep.c = '';
     Touch.release(); consume();
     Abilities.cancelCharge(); Weapons.cancel(); /* меню посеред заряду: атака не має вистрелити сама */
   }
-  return { read, consume, release, lock, layout: Touch.layout, selfApply, inp, set sens(v) { sens = v; } };
+  return { read, consume, release, lock, layout: Touch.layout, selfApply, inp, set sens(v) { sens = v; }, get dashBy() { return dashBy; }, set dashBy(v) { dashBy = v; try { localStorage.setItem('ks_dash', v); } catch (e) {} } };
 })();
 
 /* ===================== ЗАСТОСУНОК ===================== */
@@ -17458,6 +17481,8 @@ const App = (() => {
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); lostGpu = true; open('gone'); });
     $('wakeBtn').addEventListener('click', () => { $('wakeBtn').textContent = 'Малюю світ…'; location.reload(); });
     $('sens').addEventListener('input', (e) => { Input.sens = +e.target.value; });
+    const dashBtns = [...document.querySelectorAll('#dashRow .btn')], dashShow = () => dashBtns.forEach((b) => b.classList.toggle('on', b.dataset.d === Input.dashBy));
+    dashBtns.forEach((b) => b.addEventListener('click', () => { Input.dashBy = b.dataset.d; dashShow(); })); dashShow(); $('dashSet').classList.toggle('hide', isTouch);
     const aid = $('aidBtn'), aidShow = () => aid.setAttribute('aria-checked', Aid.on); aid.addEventListener('click', () => { Aid.set(!Aid.on); aidShow(); }); aidShow();
     const snd = $('sndBtn'), sndVol = $('sndVol'), sndShow = () => { const S = Sound.cfg; snd.textContent = S.on ? 'Увімкнено' : 'Вимкнено'; snd.classList.toggle('on', S.on); snd.setAttribute('aria-pressed', S.on); sndVol.value = S.v; sndVol.disabled = !S.on; };
     snd.addEventListener('click', () => { Sound.set('on', !Sound.cfg.on); sndShow(); Sound.play('gem'); });
@@ -17466,7 +17491,7 @@ const App = (() => {
     addEventListener('resize', resize);
     $('gpuNote').textContent = GPU.soft ? 'Браузер малює без відеокарти, тому гра гальмує на будь-якій графіці. Увімкни в налаштуваннях браузера «апаратне прискорення» і перезапусти його.' : GPU.name ? 'Малює: ' + GPU.name : '';
     applyQuality(qualityName);
-    Sight.init();
+    Sight.init(); Sight.selfVeil();
     Weapons.init(); UI.armsRow($('menu').querySelector('.mid'), true); Fighter.init(); UI.foeRow($('menu').querySelector('.mid')); UI.kitRow($('menu').querySelector('.mid'), true);
     Player.setElement(0); Abilities.setElement(Kit.at(0)); UI.drawStones();
     Player.update(1 / 60, Input.read(0));
