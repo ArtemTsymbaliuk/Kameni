@@ -626,7 +626,8 @@ body.news #menuBtn::after,body.news .helpBtn::after{content:"";position:absolute
     <h1>Налаштування</h1>
     <div class="mid">
       <p>Якість графіки</p>
-      <div class="row" id="qualityRow"><button class="btn" data-q="low">Низька</button><button class="btn" data-q="med">Середня</button><button class="btn" data-q="high">Висока</button></div>
+      <div class="row" id="qualityRow"><button class="btn" data-q="min">Мінімальна</button><button class="btn" data-q="low">Низька</button><button class="btn" data-q="med">Середня</button><button class="btn" data-q="high">Висока</button></div>
+      <p id="gpuNote"></p>
       <p>Чутливість камери</p>
       <div class="row"><input id="sens" type="range" min="0.4" max="2.5" step="0.1" value="1" aria-label="Чутливість"></div>
       <p>Влучність</p>
@@ -797,10 +798,12 @@ const isTouch = ('ontouchstart' in window) && window.matchMedia('(pointer: coars
 
 /* ===================== ЯКІСТЬ ===================== */
 /* paint: 0 без живописного фільтра, 1 полегшений, 2 повний */
+/* min для старих комп'ютерів: крім меншої кількості, ще й дешевші шейдери (LITE), одне джерело світла від ефектів замість чотирьох, тінь лише від бійців. На бій не впливає нічим */
 const QUALITY = {
-  low:  { pr: 0.8, shadow: 1024, grass: 13000, flowers: 700, ferns: 200, bushes: 90, particles: 1700, bloom: true, msaa: 0, ribbons: 30, rays: 0, fire: 200, paint: 0, lod: 0.6, leaves: 0.55 },
-  med:  { pr: 1.0, shadow: 2048, grass: 42000, flowers: 2200, ferns: 620, bushes: 190, particles: 3000, bloom: true, msaa: 2, ribbons: 50, rays: 1, fire: 280, paint: 1, lod: 1, leaves: 1 },
-  high: { pr: 1.6, shadow: 3072, grass: 66000, flowers: 2700, ferns: 950, bushes: 240, particles: 4600, bloom: true, msaa: 4, ribbons: 70, rays: 1, fire: 320, paint: 2, lod: 1.35, leaves: 1 }
+  min:  { pr: 0.6, prT: 0.85, weak: true, lite: true, lights: 1, shadow: 512, grass: 3000, flowers: 160, ferns: 60, bushes: 90, particles: 1100, bloom: true, msaa: 0, ribbons: 20, rays: 0, fire: 120, paint: 0, lod: 0.5, leaves: 0.4 },
+  low:  { prT: 1.2, weak: true, pr: 0.8, shadow: 1024, grass: 13000, flowers: 700, ferns: 200, bushes: 90, particles: 1700, bloom: true, msaa: 0, ribbons: 30, rays: 0, fire: 200, paint: 0, lod: 0.6, leaves: 0.55, lights: 4 },
+  med:  { pr: 1.0, shadow: 2048, grass: 42000, flowers: 2200, ferns: 620, bushes: 190, particles: 3000, bloom: true, msaa: 2, ribbons: 50, rays: 1, fire: 280, paint: 1, lod: 1, leaves: 1, lights: 4 },
+  high: { pr: 1.6, shadow: 3072, grass: 66000, flowers: 2700, ferns: 950, bushes: 240, particles: 4600, bloom: true, msaa: 4, ribbons: 70, rays: 1, fire: 320, paint: 2, lod: 1.35, leaves: 1, lights: 4 }
 };
 let qualityName = isTouch ? 'low' : 'med';
 try { const q = localStorage.getItem('ks_quality'); if (QUALITY[q]) qualityName = q; } catch (e) {}
@@ -922,6 +925,13 @@ const renderer = new T.WebGLRenderer({ canvas, antialias: false, powerPreference
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = T.BasicShadowMap; /* фільтр тіні свій, нижче */
 const isGL2 = renderer.capabilities.isWebGL2;
+/* назва відеокарти. Коли браузер малює самим процесором, гальмуватиме на будь-якій графіці: про це треба сказати */
+const GPU = (() => {
+  let name = ''; try { const g = renderer.getContext(), x = g.getExtension('WEBGL_debug_renderer_info'); name = String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER) || ''); } catch (e) {}
+  const soft = /swiftshader|llvmpipe|softpipe|basic render|software/i.test(name), m = /^ANGLE \((.*)\)$/.exec(name);
+  if (m) { const p = m[1].split(', '); name = p.length > 1 ? p[1] : p[0]; }
+  return { soft, name: name.replace(/\s*(\(0x|Direct3D|OpenGL|vs_).*$/i, '').trim().slice(0, 60) };
+})();
 /* телефону досить менших запечених текстур */
 const BIG = !isTouch && renderer.capabilities.maxTextureSize >= 4096;
 
@@ -966,6 +976,9 @@ vec3 getGradientIrradiance(vec3 normal, vec3 lightDirection){
 }`;
 /* край тіні ледь теплий, як у живописі */
 T.ShaderChunk.common += `
+#if NUM_POINT_LIGHTS < 2
+  #define LITE
+#endif
 vec3 shTint(float s){ return vec3(s)+vec3(.06,.03,.0)*s*(1.-s)*1.6; }
 `;
 T.ShaderChunk.lights_fragment_begin = T.ShaderChunk.lights_fragment_begin.replace(
@@ -976,9 +989,14 @@ T.ShaderChunk.lights_fragment_begin = T.ShaderChunk.lights_fragment_begin.replac
 T.ShaderChunk.shadowmap_pars_fragment = T.ShaderChunk.shadowmap_pars_fragment.replace(
   'shadow = texture2DCompare( shadowMap, shadowCoord.xy, shadowCoord.z );', `
   float sa=6.2832*shadowRadius*fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715)))), c0=cos(sa)*.0026, s0=sin(sa)*.0026; mat2 sr=mat2(c0,s0,-s0,c0);
+  #if NUM_POINT_LIGHTS < 2
+  shadow=texture2DCompare(shadowMap, shadowCoord.xy, shadowCoord.z);
+  #else
   shadow=(texture2DCompare(shadowMap, shadowCoord.xy+sr*vec2(.29,.0), shadowCoord.z)+texture2DCompare(shadowMap, shadowCoord.xy+sr*vec2(-.37,.34), shadowCoord.z)
     +texture2DCompare(shadowMap, shadowCoord.xy+sr*vec2(.06,-.64), shadowCoord.z)+texture2DCompare(shadowMap, shadowCoord.xy+sr*vec2(.46,.61), shadowCoord.z)
-    +texture2DCompare(shadowMap, shadowCoord.xy+sr*vec2(-.85,-.15), shadowCoord.z)+texture2DCompare(shadowMap, shadowCoord.xy+sr*vec2(.81,-.52), shadowCoord.z))/6.;`);
+    +texture2DCompare(shadowMap, shadowCoord.xy+sr*vec2(-.85,-.15), shadowCoord.z)+texture2DCompare(shadowMap, shadowCoord.xy+sr*vec2(.81,-.52), shadowCoord.z))/6.;
+  #endif
+`);
 /* вогні ефектів, що не дістають до пікселя, не рахуємо */
 T.ShaderChunk.lights_fragment_begin = T.ShaderChunk.lights_fragment_begin.replace(/(pointShadowMap[\s\S]*?#endif\s*)RE_Direct\( directLight, geometry, material, reflectedLight \);/, '$1if(directLight.visible) { RE_Direct( directLight, geometry, material, reflectedLight ); }');
 
@@ -1169,7 +1187,7 @@ const sky = new T.Mesh(new T.SphereGeometry(500, 48, 24), new T.ShaderMaterial({
   }`
 }));
 sky.frustumCulled = false;
-sky.renderOrder = -10;
+sky.renderOrder = 10; /* після всього твердого: малюється лише там, де нічого не заступає */
 scene.add(sky);
 
 /* ===================== РЕЛЬЄФ ===================== */
@@ -1419,7 +1437,11 @@ const Terrain = (() => {
         vec3 col=gr.rgb*gr.rgb;
         vec2 suv=${GLSL_SCORCH_UV('P')};
         vec4 sc=texture2D(uScorch, suv), mt=texture2D(uMat, suv), so=texture2D(uSoil, suv);
+        #ifdef LITE
+        vec4 nz=texture2D(uNoise, P*.13), br=vec4(nz.b,nz.g,.5,nz.r);
+        #else
         vec4 nz=texture2D(uNoise, P*.13), br=texture2D(uBrush, P*.34);
+        #endif
         gNear=1.-smoothstep(7.,32.,length(vW-cameraPosition));
         float n2=nz.g, n3=nz.b;
         col*=1.+((br.r-.5)*.36+(br.g-.5)*.26)*gNear;
@@ -1451,7 +1473,11 @@ const Terrain = (() => {
         gMud=smoothstep(.10,.46,so.r+(n2-.5)*.30*step(.02,so.r));
         col=mix(col, mix(vec3(.050,.028,.017), vec3(.105,.062,.036), br.r), gMud*.94);
         float cly=smoothstep(.12,.42,so.g+(n2-.5)*.28*step(.02,so.g));
+        #ifdef LITE
+        gCk=cly>.01 ? texture2D(uNoise, P*.19+.13).a : 0.;
+        #else
         gCk=texture2D(uNoise, P*.19+.13).a;
+        #endif
         col=mix(col, mix(vec3(.105,.040,.026), mix(vec3(.385,.165,.082),vec3(.560,.275,.140),br.r), smoothstep(.05,.17,gCk)), cly*.96);
         gGlass=smoothstep(.14,.42,so.b+(n2-.5)*.24*step(.02,so.b));
         col=mix(col, mix(vec3(.004,.012,.016), vec3(.010,.042,.046), smoothstep(.2,.8,nz.r)), gGlass*.98);
@@ -1467,8 +1493,14 @@ const Terrain = (() => {
           totalEmissiveRadiance+=vec3(.42,.80,.82)*smoothstep(.055,.012,texture2D(uNoise, P*.11+.4).a)*gGlass*.40;
         }`);
   };
-  const mesh = new T.Mesh(g, m);
-  mesh.receiveShadow = true;
+  /* земля клаптями зі спільними вершинами: клапоть за спиною не малюється. Сама вона дорога для пікселя, тож іде останньою, коли трава, дерева й хати її вже заступили */
+  const mesh = new T.Group(), CH = 4, part = Array.from({ length: CH * CH }, () => []), cellOf = (v) => clamp(Math.floor((v / TER.size + 0.5) * CH), 0, CH - 1);
+  for (let i = 0; i < idx.length; i += 3) { let x = 0, z = 0; for (let k = 0; k < 3; k++) { x += pos[idx[i + k] * 3] / 3; z += pos[idx[i + k] * 3 + 2] / 3; } part[cellOf(z) * CH + cellOf(x)].push(idx[i], idx[i + 1], idx[i + 2]); }
+  for (const list of part) {
+    const q = new T.BufferGeometry(), pts = [...new Set(list)].map((v) => V3(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2])); q.setAttribute('position', aPos); q.setAttribute('normal', aNor); q.setIndex(list);
+    q.boundingSphere = new T.Sphere().setFromPoints(pts); q.boundingSphere.radius += 5; /* запас на вирви */
+    const o = new T.Mesh(q, m); o.receiveShadow = true; o.renderOrder = 8; mesh.add(o);
+  }
   scene.add(mesh);
   /* після зміни heights: оновити меш у прямокутнику навколо точки; без аргументів — увесь */
   function refresh(x, z, r) {
@@ -1513,7 +1545,12 @@ function paintMat(key, o) {
       .replace('#include <color_fragment>', `#include <color_fragment>
         ${o.local ? 'vec3 an=abs(vLn); vec2 wu=an.y>.66 ? vLp.xz : (an.x>an.z ? vLp.zy : vLp.xy);' : 'vec3 an=abs(vWn); vec2 wu=an.y>.66 ? vWp.xz : (an.x>an.z ? vWp.zy : vWp.xy);'}
         ${o.grain ? 'wu=wu.yx;' : ''}
-        vec4 br=texture2D(uBrush, wu*${(o.k || 0.42).toFixed(3)}), nz=texture2D(uNoise, wu*.11+.2);
+        vec4 br=texture2D(uBrush, wu*${(o.k || 0.42).toFixed(3)});
+        #ifdef LITE
+        vec4 nz=vec4(.5);
+        #else
+        vec4 nz=texture2D(uNoise, wu*.11+.2);
+        #endif
         vec3 WN=vWn; float edgeK=vEdge;
         ${o.pre || ''}
         diffuseColor.rgb*=.78+.44*br.r; diffuseColor.rgb*=.92+.16*br.g; diffuseColor.rgb*=1.+(br.a-.5)*${(o.bump === undefined ? 0.6 : o.bump * 20).toFixed(2)};
@@ -1528,6 +1565,21 @@ function paintMat(key, o) {
         ${o.em || ''}`);
   };
   return m;
+}
+
+/* нерухомий інстансний меш довкола арени ріжемо на сектори, щоб відеокарта не рахувала дерева за спиною */
+function sectors(mesh, n, mk) {
+  const src = mesh.geometry, box = [], m = new T.Matrix4(), s = new T.Sphere(), out = []; src.computeBoundingSphere();
+  for (let i = 0; i < mesh.count; i++) { mesh.getMatrixAt(i, m); const k = Math.floor((Math.atan2(m.elements[14], m.elements[12]) / 6.2832 + 0.5) * n) % n; (box[k] = box[k] || []).push(i); }
+  for (const list of box) {
+    if (!list) continue;
+    const g = new T.BufferGeometry(), pts = []; g.setIndex(src.index); g.userData = src.userData; g.drawRange.start = src.drawRange.start; g.drawRange.count = src.drawRange.count;
+    for (const k in src.attributes) { const a = src.attributes[k]; if (!a.isInstancedBufferAttribute) { g.setAttribute(k, a); continue; } const d = new Float32Array(list.length * a.itemSize); list.forEach((q, j) => d.set(a.array.subarray(q * a.itemSize, (q + 1) * a.itemSize), j * a.itemSize)); g.setAttribute(k, new T.InstancedBufferAttribute(d, a.itemSize)); }
+    const o = new T.InstancedMesh(g, mesh.material, list.length); o.instanceColor = new T.InstancedBufferAttribute(new Float32Array(list.length * 3), 3);
+    list.forEach((q, j) => { mesh.getMatrixAt(q, m); o.setMatrixAt(j, m); o.instanceColor.array.set(mesh.instanceColor.array.subarray(q * 3, q * 3 + 3), j * 3); s.copy(src.boundingSphere).applyMatrix4(m); for (const e of [-1, 1]) pts.push(V3(s.center.x + s.radius * e, s.center.y + s.radius * e, s.center.z + s.radius * e)); });
+    g.boundingSphere = new T.Sphere().setFromPoints(pts); g.boundingSphere.radius += 3; o.frustumCulled = true; o.receiveShadow = mesh.receiveShadow; scene.add(o); out.push(o);
+  }
+  scene.remove(mesh); return out;
 }
 
 /* ===================== ГЕОМЕТРІЯ-КОНСТРУКТОР ===================== */
@@ -1661,12 +1713,22 @@ const CHISEL = {
     #endif
       vec3 i2=vec3(dot(im[0],im[0]),dot(im[1],im[1]),dot(im[2],im[2])); im[0]/=i2.x; im[1]/=i2.y; im[2]/=i2.z; vWM=mat3(modelMatrix)*im; }`,
   fsPars: `varying vec3 vL; varying mat3 vWM; uniform vec4 uP[16]; vec3 gCN;`,
-  pre: `{ vec3 v=normalize(vL); float m=9., m2=9.; 
+  pre: `
+    #ifdef LITE
+    WN=normalize(vWn); an=abs(WN); gCN=vec3(0.,1.,0.); edgeK=0.;
+    #else
+    { vec3 v=normalize(vL); float m=9., m2=9.; 
       for(int i=0;i<16;i++){ float c=dot(v,uP[i].xyz); if(c>.12){ float t=uP[i].w/c+(br.r-.5)*.014; if(t<m-.0004){ m2=m; m=t; } else if(t>m+.0004) m2=min(m2,t); } }
       float s=0.; gCN=vec3(0.);
       for(int i=0;i<16;i++){ float c=dot(v,uP[i].xyz); if(c>.12){ float w=exp(-(uP[i].w/c-m)*46.); s+=w; gCN+=uP[i].xyz*w; } }
-      gCN=normalize(gCN); WN=normalize(vWM*gCN); an=abs(WN); edgeK=smoothstep(.055,.010,m2-m); }`,
-  nrm: 'normal=normalize((viewMatrix*vec4(vWM*gCN,0.)).xyz);'
+      gCN=normalize(gCN); WN=normalize(vWM*gCN); an=abs(WN); edgeK=smoothstep(.055,.010,m2-m); }
+    #endif
+`,
+  nrm: `
+    #ifndef LITE
+    normal=normalize((viewMatrix*vec4(vWM*gCN,0.)).xyz);
+    #endif
+`
 };
 
 /* ===================== ОБРІЙ: КАРПАТИ ===================== */
@@ -1726,7 +1788,7 @@ const CHISEL = {
   ring(295, 72, 48, 31, 0.60, 120, 0);
   ring(385, 100, 66, 47, 0.77, 110, 0);
   const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(nor, 3)); g.setAttribute('aH', new T.Float32BufferAttribute(aH, 4));
-  const m = new T.Mesh(g, mat); m.frustumCulled = false; scene.add(m);
+  const m = new T.Mesh(g, mat); m.frustumCulled = false; m.renderOrder = 9; scene.add(m);
 })();
 
 /* ===================== СКЕЛІ НАВКОЛО ДОЛИНИ ===================== */
@@ -1797,7 +1859,7 @@ const CHISEL = {
   }
   const m = new T.InstancedMesh(g, new T.MeshToonMaterial({ color: 0xffffff, vertexColors: true }), L.length), m4 = new T.Matrix4(), q = new T.Quaternion(), c = new T.Color(), A = C(0x35563f), B = C(0x55703f);
   L.forEach(([x, z, s], i) => { m.setMatrixAt(i, m4.compose(V3(x, terrainH(x, z) - 0.3, z), q.setFromAxisAngle(V3(0, 1, 0), srand(0, 6.28)), V3(s, s * srand(0.95, 1.2), s))); m.setColorAt(i, c.copy(A).lerp(B, Math.pow(seeded(), 1.6)).multiplyScalar(srand(0.85, 1.15))); });
-  m.frustumCulled = false; scene.add(m);
+  sectors(m, 6);
 })();
 
 /* ===================== ДРІБНЕ КАМІННЯ ===================== */
@@ -1888,7 +1950,7 @@ struct HemisphereLight { vec3 direction; vec3 skyColor; vec3 groundColor; };
   uniform sampler2D directionalShadowMap[NUM_DIR_LIGHT_SHADOWS];
 #endif
 float shadowVS(vec3 wp, float bias){
-  #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+  #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0 && !defined(LITE)
     vec4 q=directionalShadowMatrix[0]*vec4(wp,1.); vec3 c=q.xyz/q.w;
     if(c.x<.002||c.x>.998||c.y<.002||c.y>.998||c.z>1.) return 1.;
     float t=1.3/directionalLightShadows[0].shadowMapSize.x, z=c.z-bias, s=0.;
@@ -2235,7 +2297,7 @@ function buildFlora() {
       flora.push(mesh);
     }
   };
-  make(0, Q.grass, 9);
+  make(0, Q.grass, Q.lite ? 6 : 9);
   make(1, Q.flowers, 4);
   make(2, Q.ferns, 4);
   make(3, Q.flowers * 0.45, 4);
@@ -2910,6 +2972,8 @@ const Lights = (() => {
   const pool = Array.from({ length: 4 }, () => { const l = new T.PointLight(0xffffff, 0, 14, 2); scene.add(l); return l; });
   let req = [];
   return {
+    /* скільки вогнів світить: від їх кількості залежить кожен піксель, тож на мінімальній лише найважливіший */
+    use(n) { let ch = false; pool.forEach((l, i) => { const v = i < n; if (l.visible !== v) { l.visible = v; ch = true; } }); return ch; },
     begin() { req = []; },
     add(pos, color, intensity, dist, prio) { req.push({ pos: pos.clone(), color, intensity, dist, prio: prio || intensity }); },
     commit(from) {
@@ -3025,6 +3089,8 @@ const Post = (() => {
       gl_FragColor=vec4(c,1.); }`,
     { t: { value: null }, b0: { value: null }, b1: { value: null }, b2: { value: null }, b3: { value: null }, ry: { value: null }, bloom: { value: 0.78 }, rayK: { value: 0 }, desat: { value: 0 } });
 
+  /* мінімальна: сяйво з чвертькадру у два кроки, решта та сама */
+  const compLite = mk(comp.fragmentShader.replace(/c\+=\(texture2D\(b0[^;]*;/, 'c+=(texture2D(b0,vUv).rgb*.75+texture2D(b1,vUv).rgb*.85)*bloom;').replace(/if\(rayK>0\.\)[^;]*;/, '').replace(/c\+=\(fract\(sin[^;]*;/, ''), comp.uniforms);
   const gl = renderer.getContext();
   const canHalf = isGL2 && !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
   const type = canHalf ? T.HalfFloatType : T.UnsignedByteType;
@@ -3036,9 +3102,9 @@ const Post = (() => {
     if (isGL2 && Q.msaa) { main = new T.WebGLMultisampleRenderTarget(w, h, o); main.samples = Q.msaa; }
     else main = new T.WebGLRenderTarget(w, h, o);
     levels = [];
-    let lw = w, lh = h;
+    let lw = Q.lite ? w >> 1 : w, lh = Q.lite ? h >> 1 : h;
     const o2 = { type, minFilter: T.LinearFilter, magFilter: T.LinearFilter, depthBuffer: false };
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < (Q.lite ? 2 : 4); i++) {
       lw = Math.max(2, lw >> 1); lh = Math.max(2, lh >> 1);
       levels.push({ a: new T.WebGLRenderTarget(lw, lh, o2), b: new T.WebGLRenderTarget(lw, lh, o2), w: lw, h: lh });
     }
@@ -3063,9 +3129,9 @@ const Post = (() => {
     renderer.render(scene, camera);
     if (Q.bloom) {
       let src = main.texture, sw = main.width, sh = main.height;
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < levels.length; i++) {
         const L = levels[i];
-        if (i === 0) { bright.uniforms.t.value = src; bright.uniforms.px.value.set(1 / sw, 1 / sh); pass(bright, L.a); }
+        if (i === 0) { bright.uniforms.t.value = src; bright.uniforms.px.value.set((Q.lite ? 2 : 1) / sw, (Q.lite ? 2 : 1) / sh); pass(bright, L.a); }
         else { blur.uniforms.t.value = src; blur.uniforms.dir.value.set(0, 0); pass(blur, L.a); }
         blur.uniforms.t.value = L.a.texture; blur.uniforms.dir.value.set(1 / L.w, 0); pass(blur, L.b);
         blur.uniforms.t.value = L.b.texture; blur.uniforms.dir.value.set(0, 1 / L.h); pass(blur, L.a);
@@ -3081,8 +3147,8 @@ const Post = (() => {
       pass(paint, paintT); src = paintT.texture;
     }
     const u = comp.uniforms;
-    u.t.value = src; u.b0.value = levels[0].a.texture; u.b1.value = levels[1].a.texture; u.b2.value = levels[2].a.texture; u.b3.value = levels[3].a.texture;
-    pass(comp, null);
+    u.t.value = src; u.b0.value = levels[0].a.texture; u.b1.value = levels[1].a.texture; if (!Q.lite) { u.b2.value = levels[2].a.texture; u.b3.value = levels[3].a.texture; }
+    pass(Q.lite ? compLite : comp, null);
   }
   return { resize, render, calm: false };
 })();
@@ -4487,7 +4553,7 @@ const Ruins = (() => {
   }
   /* новий блок під час гри. o: {q, v, av, dyn, life, rise, delay, color, kind} */
   let moving = 0; /* скільки уламків зараз у русі: дрібних понад міру не додаємо, щоб телефон устигав */
-  const crowded = () => moving > (qualityName === 'low' ? 70 : 130);
+  const crowded = () => moving > (Q.weak ? 70 : 130);
   function spawn(type, p, hx, hy, hz, o) {
     if (o.dyn && Math.min(hx, hz) < 0.34 && crowded()) return null;
     if (o.dyn) moving++;
@@ -4851,7 +4917,7 @@ const Ruins = (() => {
   }
   /* надто багато уламків у русі: спершу зникають тимчасові скалки, тоді найдрібніші жердини */
   function thin() {
-    let over = moving - (qualityName === 'low' ? 90 : 160); if (over <= 0) return;
+    let over = moving - (Q.weak ? 90 : 160); if (over <= 0) return;
     for (const b of blocks) if (over > 0 && b.dyn && !b.sleep && b.temp && !b.work && (b.life <= 0 || b.life > 0.8)) { b.life = 0.8; over--; }
     for (const b of blocks) if (over > 0 && b.dyn && !b.sleep && !b.gone && b.id >= 0 && b.d.hx * b.d.hy * b.d.hz < 0.012) { FX.chips(b.p, 4, 3, 'wood'); kill(b); over--; }
   }
@@ -4873,7 +4939,7 @@ const Ruins = (() => {
 
   /* ---- вогонь ---- */
   let blaze = 0, hot = false; /* скільки дерева зараз горить; чи є на землі вогонь або лава */
-  const maxBlaze = () => qualityName === 'low' ? 44 : 80;
+  const maxBlaze = () => Q.weak ? 44 : 80;
   /* жар копичиться, і дошка займається; мокра спершу мусить висохнути */
   function warm(b, amt) {
     if (b.gone || b.burn > 0 || b.char >= 0.95) return;
@@ -5162,6 +5228,7 @@ const Forest = (() => {
       for (const m of parts) { m.setMatrixAt(i, m4); m.setColorAt(i, col.setRGB(b, b, b)); }
       if (parts[1]) { leafTint(t, i, lc); parts[1].geometry.attributes.iLeaf.setXYZ(i, lc.r, lc.g, lc.b); }
     });
+    for (const m of parts) { const at = leafSets.findIndex((e) => e.g === m.geometry), cut = sectors(m, 6); if (at >= 0) leafSets.splice(at, 1, ...cut.map((o) => Object.assign({}, leafSets[at], { g: o.geometry }))); }
   });
 
   const n = treeSpots.length;
@@ -17245,15 +17312,22 @@ const App = (() => {
     const w = innerWidth, h = innerHeight;
     Input.layout(w, h);
     let pr = Math.min(window.devicePixelRatio || 1, Q.pr);
-    if (qualityName === 'low') pr = Math.min(window.devicePixelRatio || 1, isTouch ? 1.2 : 0.8);
+    if (isTouch && Q.prT) pr = Math.min(window.devicePixelRatio || 1, Q.prT);
     pr *= autoRes.k;
     renderer.setPixelRatio(1);
     renderer.setSize(Math.round(w * pr), Math.round(h * pr), false);
     camera.aspect = w / h; camera.updateProjectionMatrix();
     Post.resize(Math.max(2, Math.round(w * pr)), Math.max(2, Math.round(h * pr)));
   }
+  /* на мінімальній тінь кидають лише бійці й те, що літає: дерева, хати й каміння в прохід тіней не йдуть */
+  function lighten() {
+    const n = Lights.use(Q.lights);
+    scene.traverse((o) => { if (!o.isInstancedMesh) return; const u = o.userData; if (u.cast === undefined) u.cast = o.castShadow; o.castShadow = u.cast && !Q.lite; });
+    if (n && ready) renderer.compile(scene, camera); /* інші шейдери готуємо зараз, а не посеред бою */
+  }
+  let ready = false;
   function applyQuality(name) {
-    qualityName = name; Q = QUALITY[name];
+    qualityName = name; Q = QUALITY[name]; lighten();
     Object.assign(autoRes, { lv: 0, k: 1, t: 0, n: 0, hold: 3, good: 0, goal: 60, from: -1, floor: 0, floorT: 0, tried: false });
     Post.calm = false; floraK = 1;
     try { localStorage.setItem('ks_quality', name); } catch (e) {}
@@ -17390,6 +17464,7 @@ const App = (() => {
     sndVol.addEventListener('input', () => { Sound.set('v', +sndVol.value); Sound.play('gem', null, { v: 4 }); }); sndShow();
     document.querySelectorAll('#qualityRow button').forEach((b) => b.addEventListener('click', () => applyQuality(b.dataset.q)));
     addEventListener('resize', resize);
+    $('gpuNote').textContent = GPU.soft ? 'Браузер малює без відеокарти, тому гра гальмує на будь-якій графіці. Увімкни в налаштуваннях браузера «апаратне прискорення» і перезапусти його.' : GPU.name ? 'Малює: ' + GPU.name : '';
     applyQuality(qualityName);
     Sight.init();
     Weapons.init(); UI.armsRow($('menu').querySelector('.mid'), true); Fighter.init(); UI.foeRow($('menu').querySelector('.mid')); UI.kitRow($('menu').querySelector('.mid'), true);
@@ -17401,7 +17476,7 @@ const App = (() => {
     Terra.warm();
     Arcana.warm();
     Coat.warm();
-    Weapons.warm();
+    Weapons.warm(); ready = true;
     Matter.reset();
     Water.reset();
     Dummies.reset();
