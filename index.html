@@ -688,6 +688,10 @@ body.news #menuBtn::after,body.news .helpBtn::after{content:"";position:absolute
    У кінці документа є прожарка геймдизайну, 9 пунктів. Далі: автор вирішує, що з неї робити.
    NPC готові (24.12.2026, BUILD 23): модуль Bots (голова, рівні LEVELS, прийоми USE) і чотири бої з ними в Duel.MODES: проти NPC сам (без інтернету), удвох проти одного, 2 на 2, кожен сам за себе.
    Бійців тепер до чотирьох, і все рахується за місцями (див. ХТО Є ХТО). NPC веде господар кімнати, гість бачить їх так само, як друга. Каменів 10-17 і особливих атак зброї NPC не вживають.
+   Камера бою (26.12.2026, BUILD 28): Goal.foe і TRACK, камера весь бій довертається за ворогом, якого гравець бачив (не в «Класиці»); зброя б'є від дотику, а особлива збирається після удару; серія скидається за 0,2 с (keep), після каменя чекає 0,6 с (LINK);
+   Veil: полум'я перед бійцями прозоріше; GLSL_HUG: стовп чи брила впритул до ока тане.
+   Рукопашна 2 (26.12.2026, BUILD 27): удар збиває (jolt, stun, flinchT; вихід лише ривком), зброя шукає ворога попереду й збоку, але НЕ ззаду (SIDE; автор просив лишити перевагу тому, хто підкрався),
+   останній удар удвічі швидший, ривок на ворога стає біля нього (HALT, dashAt), камера повертається плавно (Goal vy vp), NPC відбивають рідше (MASH).
    Оновлення бою (25.12.2026, BUILD 26): шкода з одного місця (Blow: 4 / 20 / 30-35, комбо видно за станом речі), перегрів (OVER), раунд 2 хв (LIMIT, hourglass, reveal), листя й стовбури тануть (U.near),
    рукопашна: крок на кожен удар, сповільнення, останній удар відкидає, сильний пробиває відбивання, швидкий збиває замах; Goal.hold замість цілі дотиком.
    Ціль дотиком у «Шутері» (прибрано у BUILD 26) (25.12.2026, модуль Goal, лише телефон, правила дуелі ті самі): камера тримає торкнутого ворога, удар летить у свою чи торкнуту атаку, камені світяться.
@@ -1990,6 +1994,8 @@ const vlitUniforms = (o) => Object.assign(T.UniformsUtils.merge([T.UniformsLib.l
    position центр кетяга, normal від об'єму крони, aC: зсув кута x,y, розмір, тінь усередині крони */
 /* листя й стовбури між камерою та воїном тануть, а камера стоїть рівно: у лісі вона більше не скаче. U.near: що ближче до ока за стільки метрів, те прозоре */
 U.near = { value: 0 };
+/* брила чи стовп землі впритул до ока: тане, а не закриває пів екрана */
+const GLSL_HUG = ' void hug(float d){ if(d>1.7) return; float k=smoothstep(1.7,.8,d); if(k>fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))))*.98+.01) discard; } ', HUG = 'hug(length(vWp-cameraPosition)); ';
 const GLSL_NEAR = `uniform float uNear; void nearby(float d){ float k=smoothstep(uNear,uNear-1.1,d)*.94; if(k>fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715))))) discard; }`;
 function leafMat(o) {
   o = o || {};
@@ -2384,6 +2390,20 @@ const RAMP = {
 const RAMP_EL = ['ember', 'air', 'water', 'zap', 'soil', 'lava', 'snow', 'gold', 'life', 'steam', 'zap', 'grain', 'warp', 'ember', 'plasma', 'eel', 'shade', 'star'], LIGHT_EL = ['fire', 'wind', 'ice', 'zap', 'gold', 'fire', 'ice', 'gold', 'life', 'steam', 'zap', 'sand', 'warp', 'fire', 'plasma', 'eel', 'shade', 'star'];
 const COVER = { fire: 0.82, ember: 0.1, smoke: 1, dust: 1, air: 0.85, leaf: 1, stone: 1, straw: 1, flash: 0.25, magic: 0.2, water: 0.9, foam: 0.85, steam: 1, zap: 0.8, zapflash: 0.75, ash: 1, wood: 1, soil: 1, lava: 0.6, ice: 0.8, frost: 0.95, snow: 0.8, life: 0.3, gold: 0.75, grav: 0.6, soot: 1, sand: 1, grain: 1, warp: 0.4, plasma: 0.5, eel: 0.6, shade: 1, star: 0.5 };
 
+/* Полум'я, дим і спалахи, що опинились між камерою та моїм воїном (а в рукопашній і між камерою та ворогом), прозоріші: бій має бути видно.
+   Далі, за воїном, вогонь щільний, як був: він і далі ховає ворога. Пара, морок, пісок і крига не міняються ніде */
+const Veil = {
+  RAMPS: { fire: 1, flash: 1, ember: 1, lava: 1, zapflash: 1, smoke: 1, soot: 1, plasma: 1, dust: 1, ash: 1, air: 1, magic: 1 }, me: 0, foe: 0, e: null, d: V3(), f: V3(), c: V3(), q: V3(),
+  set(me) { /* раз на кадр, після камери */
+    this.c.copy(camera.position); camera.getWorldDirection(this.d); this.me = this.q.copy(me).sub(this.c).dot(this.d); this.foe = 0;
+    if (Duel.on) for (const o of Dummies.list) if (o.who && o.seat && !o.twin && o.dead <= 0) { Dummies.center(o, this.q); if (this.q.distanceTo(me) > 5 || Sight.of(o) < 0.4) continue; this.f.copy(this.q).sub(this.c); this.foe = this.f.length(); this.f.divideScalar(this.foe || 1); break; }
+  },
+  k(x, y, z, size) {
+    x -= this.c.x; y -= this.c.y; z -= this.c.z; const t = x * this.d.x + y * this.d.y + z * this.d.z - size * 0.35; let k = this.me > 0 ? lerp(0.2, 1, smooth(this.me - 1.3, this.me - 0.2, t)) : 1;
+    if (this.foe > 0 && k > 0.35) { const a = x * this.f.x + y * this.f.y + z * this.f.z; if (a > 0 && a < this.foe - 0.3) { const l = Math.hypot(x - this.f.x * a, y - this.f.y * a, z - this.f.z * a); k = Math.min(k, lerp(0.35, 1, smooth(0.7, 1.5, l - size * 0.4))); } }
+    return k;
+  }
+};
 const Particles = (() => {
   const MAX = 4600;
   /* кольорові рампи розгорнуті в таблиці, щоб не шукати відрізок для кожної частинки */
@@ -2467,7 +2487,7 @@ const Particles = (() => {
     o.rot = Math.random() * 6.28; o.spin = rand(-2, 2);
     o.orbit = opt && opt.orbit || null;
     o.bounce = opt && opt.bounce || false;
-    o.alpha = (opt && opt.alpha !== undefined ? opt.alpha : 1) * (thin ? 0.65 : 1); o.thin = !!thin; o.near = 1;
+    o.alpha = (opt && opt.alpha !== undefined ? opt.alpha : 1) * (thin ? 0.65 : 1); o.thin = !!thin; o.near = 1; o.veil = (kind === PK.FLAME || kind === PK.GLOW || kind === PK.SMOKE) && !!Veil.RAMPS[ramp];
     o.odd = ++seq & 1;
     o.dim = Steam.puffs.length ? Steam.through(x, y, z) : 1; /* іскри й дим за паровою завісою крізь неї не світять */
     if (kind === PK.RING && Math.max(s0, s1) > 1.8 && !(vx || vy || vz)) { /* хвиля від удару в землю біжить по землі, а не стоїть аркою */
@@ -2511,6 +2531,7 @@ const Particles = (() => {
         }
       }
       if (o.thin) o.near = smooth(1.2, 3.2, (p.x - ex) * dx + (p.y - ey) * dy + (p.z - ez) * dz); /* клуб перед самим оком лише застує екран */
+      const vk = o.veil ? Veil.k(p.x, p.y, p.z, o.s1 > o.s0 ? o.s0 + (o.s1 - o.s0) * Math.min(1, o.age / o.life) : o.s0) : 1; if (o.veil) o.near = o.thin ? o.near * vk : vk;
       const t = Math.min(1, o.age / o.life), R = o.ramp, k = (t * RN | 0) * 4, i3 = n * 3, i4 = n * 4;
       o.rot += o.spin * dt;
       P[i3] = p.x; P[i3 + 1] = p.y; P[i3 + 2] = p.z;
@@ -2897,7 +2918,7 @@ const Flames = (() => {
     add(x, y, z, w, h, seed, intensity, lx, lz) {
       if (n >= MAX) return;
       aPos.array[n * 3] = x; aPos.array[n * 3 + 1] = y; aPos.array[n * 3 + 2] = z;
-      aP.array[n * 4] = w; aP.array[n * 4 + 1] = h; aP.array[n * 4 + 2] = seed; aP.array[n * 4 + 3] = intensity;
+      aP.array[n * 4] = w; aP.array[n * 4 + 1] = h; aP.array[n * 4 + 2] = seed; aP.array[n * 4 + 3] = intensity * Veil.k(x, y + h * 0.4, z, w);
       aL.array[n * 2] = lx; aL.array[n * 2 + 1] = lz;
       n++;
     },
@@ -4445,15 +4466,15 @@ const Ruins = (() => {
       /* кладка: пласке каміння рядами, шви темні й замшілі */
       fs: `{ float ro=floor(wu.y*3.1), h=fract(sin(ro*12.99)*437.58); vec2 q=vec2(wu.x*(1.5+h*.7)+h*7., wu.y*3.1)+(br.rg-.5)*.16, f=abs(fract(q)-.5); float id=fract(sin(dot(floor(q),vec2(12.99,78.23)))*43758.5), j=smoothstep(.40,.485,max(f.x*1.04-.02,f.y));
         diffuseColor.rgb*=.74+.50*id; diffuseColor.rgb=mix(diffuseColor.rgb, mix(vec3(.045,.043,.040),vec3(.060,.082,.032),nz.g), j*.80); edgeK*=1.-j; }` }, BEVEL(0.055))),
-    paintMat('log', { local: true, grain: true, k: 0.7, bump: 0.03, edge: 0, mat: { vertexColors: true }, fs: 'diffuseColor.rgb*=.72+.6*br.g;' }),
-    paintMat('rock', Object.assign({}, CHISEL, { local: true, k: 0.30, bump: 0.03, moss: [0.78, 1.02], edge: 1.0, uni: { uP: { value: ROCK_P } }, fs: 'diffuseColor.rgb*=mix(vec3(.84,.88,1.06),vec3(1.14,1.04,.90),smoothstep(-.4,.9,WN.y));' })),
+    paintMat('log', { fsPars: GLSL_HUG, pre: HUG, local: true, grain: true, k: 0.7, bump: 0.03, edge: 0, mat: { vertexColors: true }, fs: 'diffuseColor.rgb*=.72+.6*br.g;' }),
+    paintMat('rock', Object.assign({}, CHISEL, { fsPars: CHISEL.fsPars + GLSL_HUG, pre: HUG + CHISEL.pre, local: true, k: 0.30, bump: 0.03, moss: [0.78, 1.02], edge: 1.0, uni: { uP: { value: ROCK_P } }, fs: 'diffuseColor.rgb*=mix(vec3(.84,.88,1.06),vec3(1.14,1.04,.90),smoothstep(-.4,.9,WN.y));' })),
     paintMat('ice', Object.assign({}, CHISEL, { local: true, k: 0.6, bump: 0, edge: 1.3, rim: 0, uni: { uP: { value: ICE_P } }, mat: { transparent: true, opacity: 0.88 },
       fs: 'diffuseColor.rgb*=mix(vec3(.02,.16,.46),vec3(.24,.62,.95),smoothstep(-.7,.9,WN.y+(br.r-.5)*.5));',
       em: '{ float f=pow(max(0.,1.-max(dot(normal,normalize(vViewPosition)),0.)),2.4); totalEmissiveRadiance+=vec3(.04,.30,.72)*(.10+f*.75)+vec3(.45,.70,.80)*edgeK*.30; }' })),
     paintMat('car', { local: true, k: 0.55, bump: 0.015, moss: [0.74, 0.98], edge: 0.7, mat: { vertexColors: true },
       fs: `{ float rs=smoothstep(.44,.60, nz.g+(br.r-.5)*.30+(.35-vL0.y)*.16); vec3 ru=mix(vec3(.145,.048,.024),vec3(.440,.165,.060),br.r); float gl=step(max(vColor.r,max(vColor.g,vColor.b)),.05); diffuseColor.rgb=mix(diffuseColor.rgb, ru, rs*(1.-gl*.75)); edgeK*=1.-rs*.6; }`,
       vsPars: 'varying vec3 vL0;', vs: 'vL0=position;', fsPars: 'varying vec3 vL0;' }),
-    paintMat('earth', Object.assign({ local: true, k: 0.55, bump: 0.05, edge: 0.55, moss: [0.78, 0.98],
+    paintMat('earth', Object.assign({ fsPars: GLSL_HUG, pre: HUG, local: true, k: 0.55, bump: 0.05, edge: 0.55, moss: [0.78, 0.98],
       fs: 'float ly=texture2D(uNoise, vec2(wu.x*.05, vWp.y*.52+nz.r*.35)).r; diffuseColor.rgb*=.60+.75*ly; diffuseColor.rgb*=.86+.22*texture2D(uBrush, vec2(wu.x*.18, vWp.y*1.1)).r;' }, BEVEL(0.075))),
     paintMat('wood', { local: true, k: 0.62, bump: 0.02, edge: 0.55, rim: 0.4, uni: Cut.uni,
       vsPars: WOODB.vsPars + ' attribute vec3 aK; attribute vec2 aO; varying vec3 vK, vQ, vH, vYv; varying vec2 vO;', vsn: WOODB.vsn,
@@ -6208,7 +6229,7 @@ function makeWarrior(rival, asMe, look) { /* asMe: тіло як у друга, 
     pos: V3(0, 0, -2), vel: V3(), ext: V3(), yaw: 0, onGround: true, jumps: 0,
     frostT: 0, afloat: false, dashT: 0, dashV: 0, dashCd: 0, dashDir: V3(), dashKind: 0, surfT: 0, glideT: 0, slam: false, lift: null,
     hp: 100, burnT: 0, wetT: 0, zapCd: 0, hurtT: 9, castT: 0, phase: 0, dead: false, inv: 0, airLift: 0, lock: 0,
-    wp: null, wk: 1, lungeT: 0, lungeX: 0, lungeZ: 0, openT: 0, /* зброя: поза, біг під час удару, крок до ворога, скільки ще відкритий */
+    wp: null, wk: 1, lungeT: 0, lungeX: 0, lungeZ: 0, openT: 0, flinchT: 0, joltS: 0, joltE: 0, dashFoe: null, /* зброя: поза, біг під час удару, крок до ворога, скільки ще відкритий */
     crouch: 0, roll: 0, surge: 0, fall: 0, airDash: 0, deep: 0, y0: 0 /* висота до кроку: швидке падіння не проскакує крізь настил */
   };
   const tmp = V3(), tmp2 = V3(), w = V3(), pin = V3(), fwd = V3(), right = V3();
@@ -6437,11 +6458,28 @@ function makeWarrior(rival, asMe, look) { /* asMe: тіло як у друга, 
     for (const b of Ruins.blocks) if (!b.gone && x + 0.3 > b.min.x && x - 0.3 < b.max.x && z + 0.3 > b.min.z && z - 0.3 < b.max.z && y + 1.7 > b.min.y && y + 0.3 < b.max.y && (!b.ob || b.dyn || [0.4, 1, 1.6].some((h) => Ruins.hits(b, x, y + h, z, 0.3)))) return false;
     return true;
   }
+  /* ривок просто на ворога зупиняється за крок від нього, а не пролітає повз. Хто вже стоїть впритул, той проскочить: так заходять за спину */
+  const HALT = { from: 2.3, to: 11, side: 1.8, cone: 0.6, gap: 1.6 };
+  function dashAt(D) {
+    let best = null, low = 99;
+    for (const d of Dummies.list) {
+      if (d.dead > 0) continue; Dummies.center(d, tmp2); const dx = tmp2.x - st.pos.x, dz = tmp2.z - st.pos.z, f = dx * D.x + dz * D.z, a = Math.abs(dx * D.z - dz * D.x);
+      if (f < HALT.from || f > HALT.to || a > HALT.side || a > f * HALT.cone || Math.abs(tmp2.y - st.pos.y - 1) > 3.2 || f > low) continue; low = f; best = d;
+    }
+    return best;
+  }
+  /* скільки ще летіти до зупинки; від'ємне або нуль: стій */
+  function dashLeft(d, D) { Dummies.center(d, tmp2); const dx = tmp2.x - st.pos.x, dz = tmp2.z - st.pos.z, f = dx * D.x + dz * D.z, a = dx * D.z - dz * D.x; return f - Math.sqrt(Math.max(0.16, HALT.gap * HALT.gap - a * a)); }
+  function dashHalt() {
+    const d = st.dashFoe; if (!d) return false; if (d.dead > 0) { st.dashFoe = null; return false; } const sp = st.vel.x * st.dashDir.x + st.vel.z * st.dashDir.z; if (st.dashT <= 0 && st.surfT <= 0 && ((st.foeT -= stepDt) <= 0 || sp < 3)) { st.dashFoe = null; return false; } if (dashLeft(d, st.dashDir) > sp * stepDt * 0.5) return false;
+    if (st.dragT > 0) { Dummies.center(d, tmp2); if (st.dragEl === 0) Dummies.hit(tmp2, 1, 7, 5, 2.5); else Dummies.wetten(d, 6); } /* полум'я чи вода, що тягнулись слідом, його дістають */
+    st.dashFoe = null; st.dashT = st.surfT = 0; st.vel.x *= 0.12; st.vel.z *= 0.12; st.ext.x *= 0.2; st.ext.z *= 0.2; return true;
+  }
   /* plain: простий ривок убік, однаковий для всіх каменів (змах джойстиком у «Шутері»). Перезарядка в них спільна */
   function startDash(dir, plain) {
     const p = st.pos, v = st.vel, kind = plain ? 9 : DASH[element], low = p.y - groundH(p.x, p.z) < 0.7;
     if (!far && Duel.on) Duel.send({ t: 'd', p: [p.x, p.y, p.z], d: [dir.x, dir.z], e: element, g: st.onGround ? 1 : 0, a: st.airDash, s: plain ? 1 : 0 });
-    Sound.play('dash', p); st.dashCd = 0.9; st.inv = 0.24; st.dashKind = kind; st.dashDir.copy(dir).setY(0).normalize(); st.dashN++;
+    Sound.play('dash', p); st.dashCd = 0.9; st.inv = 0.24; st.dashKind = kind; st.dashDir.copy(dir).setY(0).normalize(); st.dashN++; st.flinchT = 0; st.dashFoe = dashAt(st.dashDir); st.foeT = 0.7;
     st.strikeT = Works.NUM.rush.time + (kind === 2 ? 0.3 : 0);
     const D = st.dashDir, spent = !st.onGround && st.airDash > 0; /* друга тяга в повітрі вже не підіймає */
     if (!st.onGround) st.airDash++;
@@ -6476,7 +6514,7 @@ function makeWarrior(rival, asMe, look) { /* asMe: тіло як у друга, 
       FX.burst(tmp, 22, 6, 'grain', PK.CHIP, 0.09, 0.05, 0.8, { g: -8, wind: 0.5 }); FX.burst(tmp, 8, 4, 'sand', PK.SMOKE, 0.5, 1.7, 0.7, { drag: 2.4 });
     } else if (kind === 3 || kind === 7) { /* стрибок крізь простір; телепорт робить те саме тихо, без струму */
       const quiet = kind === 7; let x = p.x, y = p.y, z = p.z;
-      for (let d = quiet ? 6.2 : 6.8; d > 0.8; d -= 0.4) {
+      const foe = st.dashFoe; for (let d = Math.min(quiet ? 6.2 : 6.8, foe ? dashLeft(foe, D) : 9); d > (foe ? 0.3 : 0.8); d -= 0.4) {
         const nx = p.x + D.x * d, nz = p.z + D.z * d, ny = Math.max(groundH(nx, nz), p.y);
         if (freeAt(nx, ny, nz)) { x = nx; y = ny; z = nz; break; }
       }
@@ -6485,11 +6523,11 @@ function makeWarrior(rival, asMe, look) { /* asMe: тіло як у друга, 
       if (!quiet) for (const d of Dummies.list) {
         if (d.dead > 0) continue;
         Dummies.center(d, tmp); const t = clamp(((tmp.x - a.x) * (b.x - a.x) + (tmp.z - a.z) * (b.z - a.z)) / l2, 0, 1);
-        if (Math.hypot(tmp.x - lerp(a.x, b.x, t), tmp.z - lerp(a.z, b.z, t)) < 1.3 && !(time < d.leapT)) { d.leapT = time + 2; Dummies.shock(d, 8); }
+        if (Math.hypot(tmp.x - lerp(a.x, b.x, t), tmp.z - lerp(a.z, b.z, t)) < (d === foe ? 2.1 : 1.3) && !(time < d.leapT)) { d.leapT = time + 2; Dummies.shock(d, 8); }
       }
       if (quiet) for (const q of [a, b]) Arcana.blink(q, 0.8); else { Storm.along(a, b); Water.shock(a.x, a.z, 0.8, true); }
       if (!quiet) for (const q of [a, b]) { FX.burst(q, 14, 5, 'zap', PK.SPARK, 0.08, 0.02, 0.4, { g: -9, wind: 0 }); FX.burst(q, 1, 0, 'zapflash', PK.GLOW, 2.4, 0.6, 0.16, { wind: 0 }); Lights.add(q, LC.zap, 4, 14, 25); }
-      p.set(x, y, z); v.x = D.x * 7; v.z = D.z * 7; v.y = Math.max(v.y, 0); st.dashT = 0; st.jolt = 0.16;
+      p.set(x, y, z); const go = foe && dashLeft(foe, D) < 1 ? 0.5 : 7; st.dashFoe = null; v.x = D.x * go; v.z = D.z * go; v.y = Math.max(v.y, 0); st.dashT = 0; st.jolt = 0.16;
       if (!quiet && Water.at(x, z) > 0.12 && Coat.el !== 3) Water.shock(x, z, 0.8, true);
     } else if (st.onGround) { /* стовп землі під ногами */
       const h = 1.3, life = element === 8;
@@ -6604,17 +6642,18 @@ function makeWarrior(rival, asMe, look) { /* asMe: тіло як у друга, 
     v.z = damp(v.z, wish.z * speed, acc, dt);
     if (st.dashT > 0) {
       st.dashT -= dt; v.x = st.dashDir.x * st.dashV; v.z = st.dashDir.z * st.dashV; v.y = Math.max(v.y, 0);
-      if (st.dashT <= 0) { v.x *= 0.45; v.z *= 0.45; }
+      if (dashHalt()) ; else if (st.dashT <= 0) { v.x *= 0.45; v.z *= 0.45; }
     } else if (st.surfT > 0) { /* серф слухається керма й лишає мокрий слід */
       st.surfT -= dt;
       if (moving) st.dashDir.lerp(wish, 1 - Math.exp(-6 * dt)).normalize();
       v.x = st.dashDir.x * st.dashV; v.z = st.dashDir.z * st.dashV;
       wake(dt);
-      if (st.surfT <= 0) { v.x *= 0.55; v.z *= 0.55; }
+      if (dashHalt()) ; else if (st.surfT <= 0) { v.x *= 0.55; v.z *= 0.55; }
     } else if (st.lungeT > 0) { /* перший удар зброєю підступає до ворога */
       st.lungeT -= dt; v.x = st.lungeX; v.z = st.lungeZ;
       if (st.lungeT <= 0) { v.x *= 0.25; v.z *= 0.25; }
     }
+    else if (st.dashFoe) dashHalt(); /* реактивний стрибок і планерування несуть далі за сам ривок */
     /* чужий поштовх живе окремо: на землі гасне швидко, в повітрі довго */
     const ek = Math.exp(-(st.onGround ? icy ? 0.8 : 5 : 0.9) * dt);
     E.x *= ek; E.z *= ek;
@@ -6813,7 +6852,7 @@ function makeWarrior(rival, asMe, look) { /* asMe: тіло як у друга, 
     const at = Duel_spawn(self.seat);
     st.pos.set(at[0], groundH(at[0], at[1]), at[1]); st.vel.set(0, 0, 0); st.yaw = at[2]; st.frozen = 0; st.hp = 100; st.burnT = 0; st.wetT = 0; st.zapCd = 0; st.dead = false; st.jumps = 0; st.dashT = st.surfT = st.glideT = st.dashCd = st.fightT = 0; st.onGround = true;
     st.deck.set(0, 0, 0); st.under = st.bump = null; st.pushT = st.strikeT = st.dragT = st.slowT = st.freeT = 0; st.dragN = 0; st.rideT = st.whirl = st.whirlFree = st.noBurn = st.softT = 0;
-    st.ext.set(0, 0, 0); st.lift = null; st.slam = false; st.lock = st.crouch = st.roll = st.surge = st.airDash = st.deep = st.frostT = st.lungeT = 0; st.wk = 1; st.afloat = false; st.inv = 0;
+    st.ext.set(0, 0, 0); st.lift = null; st.slam = false; st.lock = st.crouch = st.roll = st.surge = st.airDash = st.deep = st.frostT = st.lungeT = st.flinchT = st.joltE = st.joltS = 0; st.dashFoe = null; st.wk = 1; st.afloat = false; st.inv = 0;
     root.position.copy(st.pos); root.rotation.y = st.yaw; root.visible = cape.visible = true; root.updateMatrixWorld(true);
     resetCloth();
   }
@@ -7057,7 +7096,7 @@ const Cam = (() => {
     }
     st.cut = damp(st.cut, on ? 1 : 0, on ? 13 : 6, dt); if (st.cut < 0.01) st.cut = 0;
     st.cutR = damp(st.cutR || 3, floorAt(P.x, P.z) ? 4.6 : 3, 6, dt);
-    Cut.uni.uCut.value.set(chest.x, chest.y + 0.3, chest.z, st.cut); Cut.uni.uCutR.value = st.cutR; U.near.value = st.near = Math.max(0, chest.distanceTo(c) - 0.45);
+    Cut.uni.uCut.value.set(chest.x, chest.y + 0.3, chest.z, st.cut); Cut.uni.uCutR.value = st.cutR; U.near.value = st.near = Math.max(0, chest.distanceTo(c) - 0.45); Veil.set(chest);
   }
   /* чи прибрано цей блок з екрана */
   function cuts(b) {
@@ -12923,7 +12962,7 @@ const Coat = (() => {
    hits     dmg шкода; wind замах, swing удар, rest повернення, секунди; reach звідки дістає, метри; arc пів кута перед собою, радіани;
             stop зупинка кадру, shake камера, tilt як хитнеться ціль; cut як ріже дерево або smash як трощить усе тверде; burn скільки секунд горить;
             heavy розбиває заморожене; push і lift відкидає; from і land на якій частці удару починає діставати ворога й коли б'є об землю; move рух із CLIPS
-   keep     скільки секунд серія чекає наступного удару; slow біг під час удару
+   keep     скільки секунд після удару серія ще чекає наступного. Довша пауза, і вона починається спочатку. Атака каменя між ударами серію не збиває (LINK); slow біг під час удару
    hold     як носить: side у руці, shoulder на плечі, point вістрям уперед, ready перед грудьми
    step     перший удар підступає до ворога: from з якої відстані, to де стає, time за скільки, cone у якому куті перед собою
    special  dmg шкода, cd перезарядка, act що робить (SPECIAL), решта для самої атаки
@@ -12932,20 +12971,22 @@ const Coat = (() => {
    guard    скільки триває ця мить, якщо не як у всіх (PARRY.time)
    go       на скільки метрів удар несе тебе вперед; thin укол: дістає далеко, але вузько; zap б'є струмом, а по мокрому перестрибує далі;
             chill на скільки секунд сповільнює; ice скільки секунд тримає мокрого в кризі
+   stun     на скільки секунд легкий удар збиває: ворог здригається, його атака зривається, він не б'є й не стрибає. Вирватись можна лише ривком. Останній удар збиває коротко (PARRY.last) і відкидає,
+            а далі PARRY.calm секунд ворога збити не можна. firm: свій удар, що вже летить, легким ударом не збити
    soon     зброї ще нема, у меню лише місце для неї */
 /* Відбивання, спільне для всієї зброї. Відбиває лише перший удар серії. time скільки секунд триває мить; far звідки дістає снаряд, cos під яким кутом;
    size найбільший снаряд, що ще малий; boost у скільки разів швидше летить назад; open скільки секунд ворог відкритий;
-   clash на скільки секунд може різнитись початок двох перших ударів, щоб вийшло зіткнення; push і lift як воно відкидає обох */
-const PARRY = { time: 0.28, far: 2.7, cos: 0.15, size: 1.4, boost: 1.15, open: 0.5, clash: 0.16, push: 10, lift: 2.8 };
+   last, calm, chain: скільки збиває останній удар, скільки потім спокою, і скільки секунд поспіль узагалі можна тримати збитим; clash на скільки секунд може різнитись початок двох перших ударів, щоб вийшло зіткнення; push і lift як воно відкидає обох */
+const PARRY = { time: 0.28, far: 2.7, cos: 0.15, size: 1.4, boost: 1.15, open: 0.5, clash: 0.16, push: 10, lift: 2.8, last: 0.35, calm: 1.4, chain: 2 };
 const WEAPONS = [
   {
     id: 'sword', name: 'Вогняний меч', short: 'Меч', with: 'мечем', hint: 'три удари й хвиля вогню', el: 0, elem: 'fire', frees: 'root', parry: -0.04, color: '#ff8b3d',
     hits: [
       { dmg: 5, wind: 0.09, swing: 0.18, rest: 0.22, reach: 2.3, arc: 1.15, stop: 0.04, shake: 0.2, tilt: 2.6, cut: 4, move: 'slashL' },
       { dmg: 5, wind: 0.09, swing: 0.18, rest: 0.24, reach: 2.3, arc: 1.15, stop: 0.04, shake: 0.2, tilt: 2.6, cut: 4, move: 'slashR' },
-      { dmg: 10, wind: 0.38, swing: 0.2, rest: 0.38, reach: 2.5, arc: 0.7, stop: 0.08, shake: 0.5, tilt: 4.6, cut: 7, burn: 3, heavy: true, move: 'chop' }
+      { dmg: 10, wind: 0.19, swing: 0.2, rest: 0.38, reach: 2.5, arc: 0.7, stop: 0.08, shake: 0.5, tilt: 4.6, cut: 7, burn: 3, heavy: true, move: 'chop' }
     ],
-    keep: 0.9, slow: 0.62,
+    keep: 0.18, slow: 0.62, stun: 0.5,
     step: { from: 4.3, to: 1.55, time: 0.16, cone: 0.85 },
     special: { n: 'Хвиля-лезо', act: 'wave', dmg: 14, cd: 5, burn: 2, speed: 21, range: 17, width: 1.9, wind: 0.05, swing: 0.22, rest: 0.3, move: 'level' }
   },
@@ -12953,9 +12994,9 @@ const WEAPONS = [
     id: 'hammer', name: 'Молот гравітації', short: 'Молот', with: 'молотом', hint: 'важкі удари й кидок', elem: 'grav', frees: 'ice', parry: -0.08, color: '#c4b2ff', hold: 'shoulder',
     hits: [
       { dmg: 9, wind: 0.24, swing: 0.27, rest: 0.34, reach: 2.4, arc: 1.15, stop: 0.07, shake: 0.5, tilt: 5, smash: 10, move: 'sweep' },
-      { dmg: 16, wind: 0.42, swing: 0.24, rest: 0.55, reach: 2.6, arc: 0.85, stop: 0.1, shake: 1, tilt: 7, smash: 21, heavy: true, push: 17, lift: 3, from: 0.42, land: 0.86, move: 'slam' }
+      { dmg: 16, wind: 0.24, swing: 0.24, rest: 0.55, reach: 2.6, arc: 0.85, stop: 0.1, shake: 1, tilt: 7, smash: 21, heavy: true, push: 17, lift: 3, from: 0.42, land: 0.86, move: 'slam' }
     ],
-    keep: 1.1, slow: 0.5,
+    keep: 0.22, slow: 0.5, stun: 0.75, firm: true,
     step: { from: 4, to: 1.65, time: 0.2, cone: 0.85 },
     /* dmg коли летить туди, back коли назад; wait через скільки секунд вернеться сам; drop як швидко падає; push відкидає, pull підштовхує до тебе; burn підпалює, якщо пролетів крізь вогонь */
     special: { n: 'Кидок', act: 'toss', dmg: 12, back: 12, cd: 3, wait: 6, speed: 25, drop: 13, range: 22, push: 9, pull: 8, smash: 11, burn: 2.5, wind: 0.06, swing: 0.26, rest: 0.26, move: 'toss' }
@@ -12965,9 +13006,9 @@ const WEAPONS = [
     hits: [
       { dmg: 4, wind: 0.10, swing: 0.17, rest: 0.24, reach: 2.9, arc: 0.55, stop: 0.035, shake: 0.18, tilt: 2.2, cut: 3.5, thin: true, go: 1.3, move: 'thrust' },
       { dmg: 4, wind: 0.09, swing: 0.17, rest: 0.24, reach: 2.7, arc: 1, stop: 0.035, shake: 0.18, tilt: 2.4, cut: 4, go: 0.5, move: 'flick' },
-      { dmg: 9, wind: 0.36, swing: 0.19, rest: 0.42, reach: 3.1, arc: 0.5, stop: 0.08, shake: 0.5, tilt: 4.4, cut: 6, heavy: true, thin: true, zap: true, go: 2.1, move: 'lunge' }
+      { dmg: 9, wind: 0.18, swing: 0.19, rest: 0.42, reach: 3.1, arc: 0.5, stop: 0.08, shake: 0.5, tilt: 4.4, cut: 6, heavy: true, thin: true, zap: true, go: 2.1, move: 'lunge' }
     ],
-    keep: 0.9, slow: 0.62,
+    keep: 0.18, slow: 0.62, stun: 0.5,
     step: { from: 5.6, to: 2.05, time: 0.17, cone: 0.7 },
     /* range на скільки метрів несе, wide наскільки широко ріже; trail скільки секунд живе слід, shock скільки він забирає */
     special: { n: 'Ривок-розріз', act: 'rush', dmg: 11, cd: 5, range: 6.5, wide: 1.25, trail: 1.1, shock: 6, wind: 0.05, swing: 0.24, rest: 0.3, land: 0.1, tilt: 3.6, stop: 0.07, shake: 0.5, cut: 6, move: 'rush' }
@@ -12980,7 +13021,7 @@ const WEAPONS = [
       { dmg: 3, wind: 0.05, swing: 0.11, rest: 0.14, reach: 1.75, arc: 0.9, stop: 0.02, shake: 0.12, tilt: 1.8, cut: 2.5, chill: 0.5, go: 0.35, move: 'hook' },
       { dmg: 5, wind: 0.13, swing: 0.14, rest: 0.28, reach: 1.85, arc: 0.8, stop: 0.05, shake: 0.34, tilt: 3, cut: 4, chill: 0.9, ice: 1, go: 0.5, move: 'plunge' }
     ],
-    keep: 0.8, slow: 0.74,
+    keep: 0.2, slow: 0.74, stun: 0.32,
     step: { from: 3.4, to: 1.2, time: 0.13, cone: 0.9 },
     /* три крижини віялом: fan кут між ними, k сила кожної. Далі це звичайні крижані снаряди */
     special: { n: 'Віяло крижин', act: 'fan', dmg: 6, show: '6 кожна', cd: 4, fan: 0.17, k: 0.5, wind: 0.05, swing: 0.19, rest: 0.24, move: 'fan' }
@@ -13138,7 +13179,12 @@ const CLIPS = {
   open: { leg: -1, pace: 0.12, lead: [-0.02, -0.01, 0.01], k: [
     { p: 0.16, h: [0.58, 0.74, 0.10], b: [0.60, 0.74, 0.10], ty: 0.40, tx: -0.24, tz: 0.10, hy: 0.16, hx: 0.02, hz: -0.12, sq: 0.10, fz: 0.10, bz: -0.34, ra: -0.6, two: 0 },
     { p: 0.38, hold: 1, h: [0.58, 0.72, -0.10], b: [0.70, 0.62, -0.36], ty: 0.66, tx: -0.32, tz: 0.14, hy: 0.28, hz: -0.18, sq: 0.14, ra: -0.8 },
-    { p: 1, h: [0.52, 0.48, 0.02], b: [0.74, 0.44, -0.40], ty: 0.38, tx: -0.10, tz: 0.06, hy: 0.14, hz: -0.08, sq: 0.10, ra: -0.3 }] }
+    { p: 1, h: [0.52, 0.48, 0.02], b: [0.74, 0.44, -0.40], ty: 0.38, tx: -0.10, tz: 0.06, hy: 0.14, hz: -0.08, sq: 0.10, ra: -0.3 }] },
+  /* дістав зброєю: скрутило від удару, рука зі зброєю впала, крок назад */
+  flinch: { leg: -1, pace: 0.10, lead: [0, 0.015, -0.01], k: [
+    { p: 0.14, h: [0.50, 0.40, 0.20], b: [0.62, 0.30, 0.52], ty: -0.42, tx: 0.34, tz: -0.12, hy: -0.16, hx: 0.03, hz: -0.14, sq: 0.20, fz: 0.06, bz: -0.32, ra: 0.6, two: 0 },
+    { p: 0.45, hold: 1, h: [0.50, 0.24, 0.16], b: [0.66, -0.06, 0.62], ty: -0.52, tx: 0.44, tz: -0.14, hy: -0.20, hz: -0.18, sq: 0.27, ra: 0.75 },
+    { p: 1, h: [0.45, 0.14, 0.12], b: [0.62, -0.34, 0.58], ty: -0.12, tx: 0.12, tz: -0.03, hy: -0.05, hx: 0, hz: -0.05, sq: 0.10, ra: 0.2 }] }
 };
 /* як тримає зброю між ударами: стоїть, біжить, летить, кидає камінь; flat площина зброї. side меч у руці, shoulder молот на плечі, point меч блискавки вістрям уперед, ready кинджал перед грудьми */
 const STANCE = {
@@ -13299,7 +13345,8 @@ const FORGE = (() => {
 })();
 
 const Weapons = (() => {
-  const HOLD = 0.26; /* скільки тримати кнопку, щоб замість удару пішла особлива атака */
+  const LINK = 0.6; /* скільки секунд серія чекає після атаки каменя */
+  const HOLD = 0.26; /* скільки тримати кнопку, щоб після удару пішла особлива атака */
   const STEEL = '#fff2d0';
   const tmp = V3(), tmp2 = V3(), at = V3(), from = V3(), aim = V3(), dir = V3(), a0 = V3(), a1 = V3(), way = V3(), th = V3(), tb = V3();
   const buzz = (ms) => { if (isTouch) try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} };
@@ -13399,7 +13446,15 @@ const Weapons = (() => {
   }
   function keep(o) { const g = o.g; [g.hy, g.hx, g.hz, g.sq, g.fz, g.bz, g.ty, g.tx, g.tz, g.ra, g.two, g.h.x, g.h.y, g.h.z, g.b.x, g.b.y, g.b.z].forEach((v, i) => { o.from[i] = v; }); o.fromW = g.w; o.hurry = 0; }
   /* відбили чи зіткнулись: рука відлітає, і sec секунд зброя не діє */
-  function stagger(o, sec) { halt(o); o.step = o.win = 0; o.down = o.want = false; o.act = 'open'; o.len = sec; o.t = 0; keep(o); }
+  function stagger(o, sec, soft) { halt(o); o.step = o.win = 0; o.down = o.want = false; o.act = 'open'; o.soft = !!soft; o.len = sec; o.t = 0; keep(o); }
+  /* дістав зброєю: атака зривається, sec секунд не б'є, не кидає й не стрибає. Повертає, на скільки збило */
+  function jolt(o, sec) {
+    const P = o.W.st, H = o.H, a = H ? o.t - H.wind : -1; if (P.dead || time < (P.freeT || 0)) return 0;
+    if (o.act === 'loose') return 0; /* відпущений сильний удар швидким уже не спинити: інакше він не пробивав би відбивання */
+    if (def(o).firm && o.act === 'hit' && a >= 0 && a < H.swing) return 0;
+    if (time > (P.joltE || 0) + 0.3) P.joltS = time; if (time - P.joltS > PARRY.chain) { P.freeT = time + PARRY.calm; return 0; } /* двоє на одного: без кінця не затримають */
+    P.flinchT = sec; P.joltE = time + sec; o.dashN = P.dashN; if (!o.kind) Abilities.cancelCharge(); if (!o.fly) stagger(o, sec, true); return sec;
+  }
   function idle(o, dt) {
     const S = o.W.st, g = o.g, Z = style(o), hs = Math.hypot(S.vel.x, S.vel.z), run = clamp(hs / 7, 0, 1), k = 1 - Math.exp(-(Z === STANCE.shoulder ? 8 : 11) * dt), air = !S.onGround || S.surfT > 0;
     if (o.fly) { /* руки порожні: опущена, а коли молот летить назад, піднята назустріч */
@@ -13426,15 +13481,16 @@ const Weapons = (() => {
     a0.copy(o.last); a1.set(a0.x + Math.sin(o.dir) * (H.heavy ? 1.3 : 0.7), a0.y, a0.z + Math.cos(o.dir) * (H.heavy ? 1.3 : 0.7));
     Bolts.spawn(a0, a1, { width: H.heavy ? 0.2 : 0.09, life: H.heavy ? 0.16 : 0.1, branches: H.heavy ? 4 : 1, chaos: 0.22, depth: 4 }); Particles.emit(PK.GLOW, 'zapflash', a1.x, a1.y, a1.z, 0, 0, 0, 0.09, H.heavy ? 1.1 : 0.5, H.heavy ? 1.7 : 0.8, { wind: 0, alpha: 0.7 });
   }
-  /* ворог поруч і перед тобою: найближчий до прицілу, якого справді видно */
+  /* ворог, на якого йде удар: здалеку лише майже під прицілом (cone), а зблизька (SIDE.near метрів) і збоку. Ззаду не шукає навмисно: хто підкрався зі спини, той має перевагу */
+  const SIDE = { near: 3.6, cone: 1.75, high: 2.4 };
   const yawOf = (o) => o.kind ? o.yaw : Cam.st.yaw;
   function ahead(o, S) {
     const P = o.W.st.pos, fx = Math.sin(yawOf(o)), fz = Math.cos(yawOf(o)); let best = null, low = 9;
     for (const d of Dummies.list) {
       if (d.dead > 0) continue;
       Dummies.center(d, at); const dx = at.x - P.x, dz = at.z - P.z, L = Math.hypot(dx, dz);
-      if (L > S.from || L < 0.01 || Math.abs(at.y - P.y - 1.25) > (S.high || 1.8) || !o.kind && Sight.of(d) < 0.35) continue;
-      const a = Math.acos(clamp((dx * fx + dz * fz) / L, -1, 1)); if (a > S.cone || a + L * 0.12 > low) continue;
+      if (L > S.from || L < 0.01 || Math.abs(at.y - P.y - 1.25) > Math.max(S.high || 1.8, L < SIDE.near ? SIDE.high : 0) || !o.kind && Sight.of(d) < 0.35) continue;
+      const a = Math.acos(clamp((dx * fx + dz * fz) / L, -1, 1)); if (a > (L < SIDE.near ? Math.max(S.cone, SIDE.cone) : S.cone) || a + L * 0.12 > low) continue;
       from.set(P.x, P.y + 1.2, P.z); if (!Works.clear(from, at, null)) continue;
       low = a + L * 0.12; best = d;
     }
@@ -13446,12 +13502,13 @@ const Weapons = (() => {
     if (o.down && o.held >= HOLD && o.cd <= 0) { charge(o); return; }
     if (o.step > 0 && o.cast) UI.reaction('wcombo', 'Комбо', D.color);
     o.cast = false; o.act = 'hit'; o.at = o.step; o.H = D.hits[o.step]; o.t = 0; o.done = o.over = false; o.mark = null; o.hit.clear(); keep(o); tell(o, 's', { s: o.at });
-    o.sure = false; if (!o.down || o.held >= HOLD) commit(o);
+    o.sure = false; commit(o); /* одразу від дотику: чекати, поки палець відпустить кнопку, відчувалось як ватна кнопка */
   }
-  /* палець відпустили: удар справді піде. Перший у серії сам підступає до ворога */
+  /* удар справді піде. Перший у серії сам підступає до ворога */
   function commit(o) {
     const S = def(o).step, P = o.W.st, wait = Math.max(0, o.H.wind - o.t), rush = P.dashT > 0 || P.dashCd > 0.3, d = o.mark = ahead(o, rush ? { from: S.from + 2.6, cone: S.cone + 0.2, high: 3.6 } : o.at ? { from: Math.min(S.from, 3.9), cone: 1.25 } : S); o.sure = true; o.swingAt = clock() + wait;
     if (d) {
+      if (!o.kind) Goal.hold(d);
       Dummies.center(d, at); const dx = at.x - P.pos.x, dz = at.z - P.pos.z, L = Math.hypot(dx, dz) || 1, far = L - S.to;
       if (far > 0.15) { const time = S.time * (rush ? 1.25 : 1); P.lungeT = time; if (rush) { P.dashT = 0; P.vel.y = Math.min(P.vel.y, (at.y - 1.25 - P.pos.y) / time); } P.lungeX = dx / L * far / time; P.lungeZ = dz / L * far / time; FX.dust(tmp.set(P.pos.x, P.pos.y + 0.1, P.pos.z), 3, 2, 0.5); }
     }
@@ -13510,8 +13567,8 @@ const Weapons = (() => {
     for (const d of Dummies.list) {
       if (d.dead > 0 || o.hit.has(d)) continue;
       Dummies.center(d, at); const dx = at.x - P.x, dz = at.z - P.z, L = Math.hypot(dx, dz) || 0.01;
-      if (L > H.reach + 0.35 || Math.abs(at.y - P.y - 1.25) > 1.7) continue;
-      if (Math.acos(clamp((dx * fx + dz * fz) / L, -1, 1)) > H.arc + clamp(1.4 - L, 0, 0.9)) continue; /* впритул дістане й збоку */
+      if (L > H.reach + 0.35 || Math.abs(at.y - P.y - 1.25) > (d === o.mark ? 2.4 : 1.7)) continue;
+      if (Math.acos(clamp((dx * fx + dz * fz) / L, -1, 1)) > Math.min(H.arc + clamp(1.4 - L, 0, 0.9), SIDE.cone)) continue; /* впритул дістане й збоку */
       from.set(P.x, P.y + 1.2, P.z); if (!Works.clear(from, at, null)) continue;
       o.hit.add(d);
       const c = V3(at.x - dx / L * 0.38, at.y + (H.heavy ? 0.12 : rand(-0.1, 0.22)), at.z - dz / L * 0.38);
@@ -13843,19 +13900,19 @@ const Weapons = (() => {
   const as = (o, fn) => { const was = ownCur, t = toolCur; Own(Math.max(0, o.seat)); const q = fn(); Own(was, t); return q; };
   /* o: хто захищається (моя зброя або зброя NPC, якого веде цей пристрій). f: зброя ворога, досить { i: номер }. might: у скільки разів удар слабший чи сильніший */
   function meet(o, f, H, first, dx, dz, start, might) {
-    const P = o.W.st; broke = false; if (P.dead || time < o.clashT) return { r: 0, v: 0 };
+    const P = o.W.st; broke = false; joltT = 0; if (P.dead || time < o.clashT) return { r: 0, v: 0 };
     const up = o.act === 'hit' && o.sure && o.at === 0 && dx * Math.sin(o.dir) + dz * Math.cos(o.dir) < -PARRY.cos;
     if (up && first && Math.abs(o.swingAt - start) <= PARRY.clash) { collide(o, f, dx, dz); return { r: 2, v: 0 }; }
     if (up && guarding(o) && H === WEAPONS[f.i].special) { /* сильний удар пробиває відбивання */
       const v = as(o, () => suffer(o, f, H, dx, dz, might || 1, first)); stagger(o, PARRY.open); P.openT = PARRY.open; if (!o.kind) UI.nope('Відбивання пробито', GOLD); return { r: 0, v, c: 2 };
     }
-    if (!up || !guarding(o)) return { r: 0, v: as(o, () => suffer(o, f, H, dx, dz, might || 1, first)), c: broke ? 1 : 0 };
+    if (!up || !guarding(o)) return { r: 0, v: as(o, () => suffer(o, f, H, dx, dz, might || 1, first)), c: broke ? 1 : 0, j: joltT };
     const p = V3(P.pos.x - dx * 0.8, P.pos.y + 1.25, P.pos.z - dz * 0.8);
     clang(p, true, 'parry'); if (!o.kind) thud(0.12, 0.9, 45); UI.num(p.setY(p.y + 1.4), 'Парирування', GOLD); if (!o.kind) UI.reaction('wparry', 'Парирування', GOLD);
     return { r: 1, v: 0 };
   }
   /* перший удар серії збиває заряд каменя: зібране зникає, а прийом остигає вдвічі коротше, ніж після кидка. Хто в ривку, того удар не дістає, і заряд цілий */
-  let broke = false;
+  let broke = false, joltT = 0;
   function breakCharge(o) {
     const P = o.W.st; if (o.kind === 0 ? !Abilities.spoil() : !(o.kind === 3 && Bots.spoil(o.seat))) return false;
     tmp.set(P.pos.x, P.pos.y + 1.2, P.pos.z); FX.burst(tmp, 16, 7, 'zapflash', PK.SPARK, 0.09, 0.02, 0.4, { g: -6, wind: 0 }); Sound.play('clash', tmp, { v: 0.6, p: 1.5 });
@@ -13865,9 +13922,8 @@ const Weapons = (() => {
     const P = o.W.st, l = H.push ? H.push * 0.65 : H === WEAPONS[f.i].hits[WEAPONS[f.i].hits.length - 1] ? 6.5 : 0, before = P.hp, wet = P.wetT > 0 || Water.at(P.pos.x, P.pos.z) > 0.12, kind = H.zap ? 'z' : 'h', m = { d: [dx, dz] }; m[kind] = H.dmg * might * (H.zap && wet ? 1.5 : 1); iced = broke = false;
     if (P.inv > 0) return 0;
     if (o.act === 'charge') { halt(o); o.down = o.want = false; o.cd = def(o).special.cd * 0.5; broke = true; if (!o.kind) { UI.nope('Твій замах збито', GOLD); buzz([30, 30, 30]); } } /* швидкий удар збиває сильний на замаху */
-    if (first) broke = breakCharge(o) || broke;
-    const last = H === WEAPONS[f.i].hits[WEAPONS[f.i].hits.length - 1]; /* легкі удари тримають ворога поруч, останній відкидає, і мить його не сповільнити знову */
-    if (!last && time > (P.freeT || 0)) m.s = 0.55; if (last) { P.freeT = time + 1.4; P.slowT = 0; }
+    const last = H === WEAPONS[f.i].hits[WEAPONS[f.i].hits.length - 1], held = time >= (P.freeT || 0); if (first || held) broke = breakCharge(o) || broke; joltT = held ? jolt(o, last ? PARRY.last : H === WEAPONS[f.i].special ? PARRY.last : WEAPONS[f.i].stun) : 0; /* легкі удари тримають ворога поруч, останній відкидає, і мить його не сповільнити знову */
+    if (!last && time > (P.freeT || 0)) m.s = 0.55; if (last) { P.freeT = time + PARRY.calm; P.slowT = 0; }
     if (H.chill) { if (time > (P.freeT || 0)) m.s = Math.max(m.s || 0, H.chill); if (H.ice && wet) m.i = H.ice; }
     if (H.heavy && P.frozen > 0 && P.lock > 0) { m[kind] *= 1.5; m.c = 1; FX.chips(tmp.set(P.pos.x, P.pos.y + 1, P.pos.z), 22, 7, 'ice'); }
     if (l) m.k = [dx * l, (H.lift || 1) * 0.8 + l * 0.3, dz * l];
@@ -13949,6 +14005,7 @@ const Weapons = (() => {
     if (m.r === 1) { clang(tmp2.set(P.x - dx / L * 0.8, P.y + 1.25, P.z - dz / L * 0.8), true, 'parry'); if (!o.kind) thud(0.1, 0.9, 60); expose(o); }
     else if (m.r === 2) { if (time >= o.clashT) collide(o, arms[v], dx / L, dz / L); }
     else if (m.v > 0 && !o.kind) { Goal.hold(Duel.D[v]); UI.num(Dummies.center(Duel.D[v], at).setY(at.y + 0.9), Math.round(clamp(+m.v || 0, 0, 60)), STEEL); } if (m.i && !o.kind) UI.reaction('wfreeze', 'Мокрого заморожено', '#bfefff');
+    if (m.j > 0 && m.r === 0 && !Duel.ours.includes(v) && arms[v] && arms[v].look && !arms[v].fly) stagger(arms[v], clamp(+m.j || 0, 0, 1), true); /* чужого бійця збило на його пристрої, тут лише показуємо */
     if (m.c === 2 && !o.kind) { UI.num(Dummies.center(Duel.D[v], at).setY(at.y + 1.5), 'Пробив', GOLD); clang(tmp2.copy(at), true, 'clash', 0.8); } else if (m.c && !o.kind) UI.reaction('wbreak', 'Заряд збито', GOLD);
   }
 
@@ -13963,7 +14020,7 @@ const Weapons = (() => {
     if (m.a === 'h') { /* він влучив у мене чи в мого NPC. А може, й ні */
       const A = arms[to], i = num(m.s, 0, D.hits.length - 1) | 0, x = m.d ? +m.d[0] || 0 : 0, z = m.d ? +m.d[1] || 0 : 0, l = Math.hypot(x, z); if (!l || !A || !Duel.ours.includes(to)) return;
       const q = meet(A, o, m.s === 9 ? D.special : D.hits[i], m.s === 0, x / l, z / l, o.swingAt, m.f === undefined ? 1 : num(m.f, 0.3, 1.3)); if (q.r === 1) stagger(o, PARRY.open);
-      tell(A, 'r', { to: by, r: q.r, v: q.v, i: iced ? 1 : 0, c: q.c || 0 }); iced = false; return;
+      tell(A, 'r', { to: by, r: q.r, v: q.v, i: iced ? 1 : 0, c: q.c || 0, j: q.j || 0 }); iced = false; return;
     }
     if (m.a === 'r') { if (arms[to] && Duel.ours.includes(to)) answer(arms[to], by, m); return; }
     Own(by);
@@ -13992,11 +14049,11 @@ const Weapons = (() => {
   }
 
   /* ---------- крок ---------- */
-  const OPEN = { move: 'open', wind: 0.001, swing: 0.5, rest: 0.1 }, TAKE = { move: 'take', wind: 0.001, swing: 0.3, rest: 0.1 };
+  const OPEN = { move: 'open', wind: 0.001, swing: 0.5, rest: 0.1 }, FLINCH = { move: 'flinch', wind: 0.001, swing: 0.5, rest: 0.1 }, TAKE = { move: 'take', wind: 0.001, swing: 0.3, rest: 0.1 };
   function run(o, dt) {
     const g = o.g, S = o.W.st, D = def(o);
     o.hurry = Math.min(1, o.hurry + dt / 0.05); /* випередження стегон набирається, щойно удар справді пішов */
-    if (o.act === 'open') { o.t += dt; play(o, OPEN, o.t / o.len * OPEN.swing); g.face = null; S.wk = 0.4; if (o.t >= o.len) { o.act = ''; S.wk = 1; } return; }
+    if (o.act === 'open') { o.t += dt; play(o, o.soft ? FLINCH : OPEN, o.t / o.len * OPEN.swing); g.face = null; S.wk = 0.4; if (o.t >= o.len) { o.act = ''; S.wk = 1; } return; }
     if (o.act === 'charge') {
       const Z = D.special, R = Z.load || (Z.load = { move: Z.move, wind: D.hold === 'shoulder' ? 0.26 : 0.18, swing: Z.swing, rest: Z.rest });
       o.t += dt; o.hurry = 0; play(o, R, Math.min(o.t - R.wind, -1e-4)); g.h.y += Math.sin(time * 34) * 0.004; if (D.hold !== 'shoulder') flat(g, STANCE.side.flat, 0.4); /* рука тремтить від жару, клинок розвернуто площиною до камери */
@@ -14028,24 +14085,24 @@ const Weapons = (() => {
   /* до кроку воїна: кнопка, черга ударів, поза */
   function update(dt, inp, who) { /* who: місце NPC, без нього це моя зброя */
     const o = arms[who || 0], S = o.W.st, D = def(o); if (!o.look) return; if (o.kind) o.yaw = inp.camYaw;
-    o.W.gear.visible = o.bag.visible = true; S.wp = o.g; S.wk = 1; S.openT = Math.max(0, S.openT - dt);
+    o.W.gear.visible = o.bag.visible = true; S.wp = o.g; S.wk = 1; S.openT = Math.max(0, S.openT - dt); S.flinchT = Math.max(0, (S.flinchT || 0) - dt);
+    if (S.dashN !== o.dashN && o.act === 'open' && o.soft) { o.act = ''; o.dashN = S.dashN; } /* вирвався ривком */
     o.cd = Math.max(0, o.cd - dt);
     /* атака каменя між ударами серію не збиває: поки кидаєш, вона чекає */
     if (S.castT > o.castWas + 0.02) o.cast = true; o.castWas = S.castT;
     const busy = Abilities.chargeSlot >= 0 || S.castT > 0 || inp.rmb && isStream(Abilities.element, 1);
-    if (!o.act && o.win > 0) { if (busy) o.win = Math.max(o.win, D.keep * 0.7); else if ((o.win -= dt) <= 0) o.step = 0; }
+    if (!o.act && o.win > 0) { if (busy) o.win = Math.max(o.win, LINK); else if ((o.win -= dt) <= 0) o.step = 0; }
     if (o.act === 'open') o.down = o.want = false;
     else if (o.fly) { if (inp.weaponPressed && !S.dead) recall(o); o.down = o.want = false; } /* молот не в руках: ударів нема, натискання кличе його назад */
     else if (S.dead || S.lock > 0 && !(inp.weaponPressed && !o.kind && Free.swing(D))) { halt(o); o.down = o.want = false; }
     else {
-      if (inp.weaponPressed) { o.down = o.want = true; o.held = 0; }
+      if (inp.weaponPressed) { o.down = o.want = true; o.held = 0; o.told = false; }
       if (o.down) { o.held += dt; if (!inp.weapon) o.down = false; }
       const H = o.H, late = o.act === 'hit' && o.t > H.wind + H.swing;
       if (S.dashN !== o.dashN) { o.dashN = S.dashN; if (o.act === 'hit' && (late || o.t < H.wind)) halt(o); } /* ривок обриває замах і повернення, але не сам удар */
       if (o.want && (!o.act || o.act === 'take' && o.t > 0.12 || late && o.t > H.wind + H.swing + H.rest * (H.heavy ? 1 : 0.4))) begin(o);
-      else if (o.act === 'hit' && !o.sure) {
-        if (!o.down) commit(o);
-        else if (o.held >= HOLD) { if (o.cd <= 0) charge(o); else { UI.nope(D.special.n + ' остигає: ' + Math.ceil(o.cd) + ' с', D.color, UI.weaponEl); commit(o); } }
+      else if (o.down && o.held >= HOLD && (!o.act || late)) { /* кнопку тримають далі: після удару збирається особлива атака */
+        if (o.cd <= 0) charge(o); else if (!o.told && o.held > 0.55) { o.told = true; UI.nope(D.special.n + ' остигає: ' + Math.ceil(o.cd) + ' с', D.color, UI.weaponEl); }
       }
       if (o.act === 'charge' && !o.down) loose(o);
     }
@@ -14252,7 +14309,7 @@ const Bots = (() => {
   let L = LEVELS[1];
 
   const mk = (s) => ({ s, W: BODY[s], inp: { camYaw: 0, mx: 0, mz: 0, jump: false, jumpHeld: false, dash: false, attack: false, rmb: false, touch: false, element: 0, weapon: false, weaponPressed: false },
-    kit: [0], arm: 0, cds: ELEMENTS.map(() => [0, 0, 0, 0]), foe: -1, foeT: 0, log: [], see: V3(), vel: V3(), seen: false, lost: 0, lookT: 0, err: V3(), errT: 0, yaw: 0, wait: 1, plan: null, chg: 0, hold: 0, side: 1, sideT: 0, far: 9, farT: 0, close: false, wx: 0, wz: 0, navT: 0, evade: 0, ex: 0, ez: 0, dashAt: 0, hop: 0, stuckT: 0, sx: 0, sz: 0, combo: 0, comboT: 0, parryT: 0, met: new WeakMap() });
+    kit: [0], arm: 0, cds: ELEMENTS.map(() => [0, 0, 0, 0]), foe: -1, foeT: 0, log: [], see: V3(), vel: V3(), seen: false, lost: 0, lookT: 0, err: V3(), errT: 0, yaw: 0, wait: 1, plan: null, chg: 0, hold: 0, side: 1, sideT: 0, far: 9, farT: 0, close: false, wx: 0, wz: 0, navT: 0, evade: 0, ex: 0, ez: 0, dashAt: 0, hop: 0, stuckT: 0, sx: 0, sz: 0, combo: 0, comboT: 0, parryT: 0, mash: 0, swT: -9, shook: false, free: 0, met: new WeakMap() });
   const shuffled = (l) => l.map((e, i) => [i + rand(0, 3.2), e]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
   /* list: кого веде цей пристрій. fresh: новий бій, а не наступний раунд, тож камені й зброя нові */
   function begin(list, level, fresh) {
@@ -14384,7 +14441,7 @@ const Bots = (() => {
   }
   function attack(b, dt) {
     const I = b.inp, P = b.W.st, m = b.plan; for (const r of b.cds) for (let i = 0; i < 4; i++) if (r[i] > 0) r[i] -= dt;
-    b.chg = 0; if (P.lock > 0 && P.frozen > 0 || P.openT > 0) { b.plan = null; return; }
+    b.chg = 0; if (P.lock > 0 && P.frozen > 0 || P.openT > 0 || P.flinchT > 0) { b.plan = null; b.wait = Math.max(b.wait, 0.1); return; }
     if (m) {
       m.t += dt;
       if (m.kind === 'hold') { if (m.t > m.full || !b.seen || dist(b) > USE[m.e][0][2] + 2) { b.cds[m.e][1] = rand(1.6, 3); b.wait = rand(L.gap[0], L.gap[1]); b.plan = null; return; } I.rmb = true; return; }
@@ -14399,18 +14456,19 @@ const Bots = (() => {
   }
 
   /* ---------- зброя ---------- */
+  const MASH = [0.25, 0.6, 1]; /* відбиває рідко, але хто б'є серію за серією без паузи, того щоразу частіше */
   function blade(b, dt) {
     const I = b.inp, o = Weapons.arms[b.s], D = WEAPONS[b.arm], d = dist(b), P = b.W.st; I.weapon = I.weaponPressed = false; b.comboT -= dt; if (P.lock > 0 || P.dead) return;
     /* ворог замахнувся: свій удар так, щоб мить відбиття припала на його клинок */
     const his = Weapons.arms[b.foe], T = BODY[b.foe].st;
-    if (his && his.act === 'hit' && his.sure && his.at === 0 && b.swing !== his.swingAt && his.W.st.pos.distanceTo(P.pos) < 3.6) { b.swing = his.swingAt; b.parryT = Math.random() < L.parry && !o.act ? Math.max(0.001, his.swingAt + 0.05 - now() - D.hits[0].wind - Math.max(0, D.parry)) : 0; if (!b.parryT && Math.random() < L.dodge * 0.5) { b.ex = P.pos.x - T.pos.x; b.ez = P.pos.z - T.pos.z; const l = Math.hypot(b.ex, b.ez) || 1; b.ex /= l; b.ez /= l; b.evade = 0.3; if (P.dashCd <= 0 && Math.random() < 0.5) b.inp.dash = true; } }
+    if (his && his.act === 'hit' && his.sure && his.at === 0 && b.swing !== his.swingAt && his.W.st.pos.distanceTo(P.pos) < 3.6) { b.swing = his.swingAt; b.mash = time - b.swT < 2.2 ? Math.min(2, b.mash + 1) : 0; b.swT = time; b.parryT = Math.random() < L.parry * MASH[b.mash] && !o.act ? Math.max(0.001, his.swingAt + 0.05 - now() - D.hits[0].wind - Math.max(0, D.parry)) : 0; if (!b.parryT && Math.random() < L.dodge * 0.5) { b.ex = P.pos.x - T.pos.x; b.ez = P.pos.z - T.pos.z; const l = Math.hypot(b.ex, b.ez) || 1; b.ex /= l; b.ez /= l; b.evade = 0.3; if (P.dashCd <= 0 && Math.random() < 0.5) b.inp.dash = true; } }
     if (b.parryT > 0 && (b.parryT -= dt) <= 0) { I.weapon = I.weaponPressed = true; b.combo = 1; return; }
     if (b.plan || !b.seen || d > (b.close ? D.step.from - 0.3 : 2.1)) { b.combo = 0; return; }
     if (o.act === 'hit' ? o.t > o.H.wind + o.H.swing && b.combo < D.hits.length && !b.pressed : !o.act && b.comboT <= 0) {
       if (!o.act) b.combo = 0; if (b.combo && Math.random() > 0.35 + L.wits * 0.6) { b.combo = 9; return; } /* новачок серію не доводить */
       I.weapon = I.weaponPressed = true; b.combo++; b.pressed = true; if (b.combo >= D.hits.length) b.comboT = rand(0.4, 0.8) + L.gap[1];
     }
-    if (!o.act || o.t < o.H.wind) b.pressed = false;
+    if (!o.act || o.act === 'open' || o.H && o.t < o.H.wind) b.pressed = false;
   }
 
   /* ---------- крок ---------- */
@@ -14421,10 +14479,12 @@ const Bots = (() => {
       look(b, dt);
       if (b.foe >= 0) {
         blade(b, dt); attack(b, dt); walk(b, dt); dodge(b, dt);
+        if (P.flinchT > 0) { if (!b.shook) { b.shook = true; if (P.dashCd <= 0 && Math.random() < L.dodge * 0.35) b.free = L.react + 0.05; } } else { b.shook = false; b.free = 0; } /* збило: інколи встигає вирватись ривком */
+        if (b.free > 0 && (b.free -= dt) <= 0) { const T = BODY[b.foe].st, x = P.pos.x - T.pos.x, z = P.pos.z - T.pos.z, l = Math.hypot(x, z) || 1; b.ex = b.wx = x / l; b.ez = b.wz = z / l; b.evade = 0.35; I.dash = true; }
         target(b, at, b.plan && !b.plan.s ? dist(b) / SPEED[b.plan.e] : 0.08, false); const q = 1 - Math.exp(-(5 + 13 * L.wits) * dt); W.aim.lerp(at, q);
         b.yaw += wrap(Math.atan2(at.x - P.pos.x, at.z - P.pos.z) - b.yaw) * q; I.camYaw = b.yaw;
         const fx = Math.sin(b.yaw), fz = Math.cos(b.yaw); I.mz = b.wx * fx + b.wz * fz; I.mx = -b.wx * fz + b.wz * fx;
-        if (b.hop > 0) { if (P.onGround) I.jump = true; b.hop = P.onGround ? 0 : b.hop - dt; } I.jumpHeld = false;
+        if (b.hop > 0) { if (P.onGround) I.jump = true; b.hop = P.onGround ? 0 : b.hop - dt; } I.jumpHeld = false; if (P.flinchT > 0) I.jump = I.weapon = I.weaponPressed = false;
         if (b.close && b.seen && !I.dash && P.dashCd <= 0 && dist(b) > 5.5 && dist(b) < 9 && Math.random() < dt * 1.6 * L.melee) I.dash = true; /* підскочити врукопаш */
         if (I.dash && b.evade <= 0 && !b.close) { I.mz = 0; I.mx = b.side; }
       }
@@ -14432,7 +14492,7 @@ const Bots = (() => {
     I.element = W.element; I.attack = b.chg > 0;
     Weapons.update(dt, I, s);
     W.update(dt, I); W.show(!P.dead);
-    P.slowT = Math.max(0, (P.slowT || 0) - dt); P.openT = Math.max(0, (P.openT || 0) - dt);
+    P.slowT = Math.max(0, (P.slowT || 0) - dt); /* openT рахує Weapons.update */
     Weapons.echo(dt, s);
     Abilities.follow(dt, I, P.dead ? 0 : b.chg); Storm.follow(dt, I); Terra.follow(dt, I);
     Own(0);
@@ -14446,7 +14506,7 @@ const Bots = (() => {
 /* Кожен пристрій веде свого воїна й рахує влучання своїх атак. Другові летять події: «кинув», «влучив», «вирив».
    Його пристрій повторює мої атаки в себе, тож стихії взаємодіють однаково в обох світах. */
 const Duel = (() => {
-  const BUILD = 26, LIMIT = 120, SHOW = 20, WINS = 3, PVP = 0.8, HITMAX = 45, HELDMAX = 30, REFILL = 20, DELAY = 0.075, PREFIX = 'kameni-stykhiy-';
+  const BUILD = 28, LIMIT = 120, SHOW = 20, WINS = 3, PVP = 0.8, HITMAX = 45, HELDMAX = 30, REFILL = 20, DELAY = 0.075, PREFIX = 'kameni-stykhiy-';
   const SPOTS = [[...STARTS[0], 0], [...STARTS[1], Math.PI]]; /* відкрита лінія, рівні відстані до центру */
   /* РЕЖИМИ. team: чия команда на місці 0 я, 1 друг, 2 і 3 NPC (null: місце порожнє). at: де починають, [x, z, куди дивиться] за місцями в господаря кімнати.
      Новий режим це один рядок */
@@ -15455,7 +15515,8 @@ const GUARD = [
   ['Відбивання', 'Діє лише перший удар серії й лише мить, поки зброя летить: у цей час на ній зблиск. Клацати без упину не допоможе, бо далі йдуть другий і третій удари.'],
   ['Що відбити', 'Малі снаряди летять назад до ворога. Великі заряди, хвилі, промені, стіни, брили, валуни й кинутий молот не відбити.'],
   ['Парирування', 'Зустрів чужий удар зброєю своїм першим: шкоди нема, а ворог пів секунди відкритий, не рухається й не б\'є.'],
-  ['Збити заряд', 'Перший удар серії збиває велику атаку, яку ворог саме збирає: вона зникає, а прийом трохи остигає. Хто встиг зробити ривок, той заряд зберіг.'],
+  ['Збити ворога', 'Кожен удар серії збиває: ворог здригається, його атака зривається, і стрибнути він не може. Вирватись можна лише ривком. Після останнього удару його мить не збити.'],
+  ['Збити заряд', 'Удар зброєю збиває велику атаку, яку ворог саме збирає: вона зникає, а прийом трохи остигає. Хто встиг зробити ривок, той заряд зберіг.'],
   ['Зіткнення', 'Обидва почали серію водночас: ніхто не ранений, обох відкидає, а стихії зброї змішуються.'],
   ['Манекен-боєць', 'Увімкни в налаштуваннях і вчися. Зблизька він повільно б\'є, спалах на зброї каже: бий зараз. Удар зверху парируй, а кожен третій, збоку, дає зіткнення. Здалеку кидає камінець, його теж можна відбити.']
 ];
@@ -15472,7 +15533,7 @@ const KEYS_PC = [
   ['Атаки', [
     ['ЛКМ', 'звичайна атака. Тримай, і збереться велика. Повну довше півтори секунди не втримаєш: камінь перегріється'],
     ['ПКМ · Q · E', 'прийоми каменя. Тримай, щоб були більшими; потоки тримають, поки є запас'],
-    ['V', 'зброя. Тисни раз за разом: серія ударів, ворог поруч сповільнюється, а останній удар його відкидає. Удар одразу після ривка дістає далі. Швидкий удар збиває сильний на замаху, сильний (потримай і відпусти) пробиває відбивання, а відбивання (перший удар вчасно) карає швидкий. Кинутий молот вертає та сама кнопка'],
+    ['V', 'зброя. Тисни раз за разом: серія ударів. Зброя сама б\'є у ворога попереду чи збоку, але не ззаду. Кожен удар збиває його атаку, і вирватись він може лише ривком, а останній удар відкидає. Удар одразу після ривка дістає далі. Швидкий удар збиває сильний на замаху, сильний (потримай і відпусти) пробиває відбивання, а відбивання (перший удар вчасно) карає швидкий. Кинутий молот вертає та сама кнопка'],
     ['Та сама кнопка ще раз', 'наведи приціл на свою стіну, і на кнопці стане золота стрілка. Стіна полетить, крижані шипи й живопліт вистрілять. Перезарядка не заважає'],
     ['Коло на землі', 'тут зараз ударить, і коло завбільшки з сам удар. Світло дійшло до краю: вибух. Червоний край: б\'є ворог, тікай із кола']
   ]],
@@ -15520,7 +15581,7 @@ const KEYS_TOUCH = [
   ['Атаки', [
     ['Атака', 'торкни: удар. Тримай, і збереться великий. Повний довше півтори секунди не втримаєш: камінь перегріється'],
     ['Прийоми', 'торкни або тримай, щоб були більшими. Веди від кнопки, щоб цілитись'],
-    ['Зброя', 'торкай раз за разом: серія ударів. Потримай, веди, щоб цілитись, і відпусти: особлива атака. Кільце довкола кнопки показує, чи вона готова. Перший удар вчасно: відбиває. Кинутий молот вертає та сама кнопка'],
+    ['Зброя', 'торкай раз за разом: серія ударів, від самого дотику. Зупинився, і серія починається спочатку. Тримай далі, веди, щоб цілитись, і відпусти: особлива атака. Кільце довкола кнопки показує, чи вона готова. Перший удар вчасно: відбиває. Кинутий молот вертає та сама кнопка'],
     ['Золота стрілка →', 'наведи приціл на свою стіну, і стрілка стане на кнопці. Торкни ще раз: стіна полетить, крижані шипи й живопліт вистрілять. Перезарядка не заважає'],
     ['✕', 'веди туди палець або торкни його іншим: атака не вилетить'],
     ['Коло на землі', 'тут зараз ударить, і коло завбільшки з сам удар. Світло дійшло до краю: вибух. Червоний край: б\'є ворог, тікай із кола'],
@@ -15559,7 +15620,7 @@ const KEYS_TOUCH = [
   'schemes',
   ['Під себе, у налаштуваннях', [
     ['Розкладка кнопок', 'тягни їх, міняй розмір, додавай нові під третій і четвертий палець'],
-    ['Камера в рукопашній', 'у всіх схемах, крім «Класики»: влучив зброєю, і камера секунду сама тримає ворога. Повів пальцем: камера твоя. Ривок ворога це зриває'],
+    ['Камера бою', 'у всіх схемах, крім «Класики»: у бою камера сама тримає в кадрі ворога, якого ти бачив, навіть після його ривка. Повів пальцем: камера твоя. Хто сховався чи підкрався непоміченим, того вона не видасть'],
     ['Удар у свою атаку', 'у «Шутері»: блискавка сама летить у твою хвилю, вогонь у твій вихор. Подіяло, і далі удари знову у ворога. Будь-яку велику атаку, і чужу теж, можна торкнути: наступний удар летить у неї'],
     ['Камені світяться', 'у «Шутері»: світиться той, що поєднається з твоєю атакою перед прицілом'],
     ['М\'який приціл', 'біля ворога, якого видно, камера повертається повільніше'],
@@ -15708,9 +15769,13 @@ const Goal = (() => {
     orb: { 3: never, 10: never, 14: never, 0: never, 13: never, 7: never, 4: never, 5: never, 17: never }
   };
   const TRY = { wave: 3, vortex: 3, rain: 2, roll: 2, orb: 1 }; /* більше ударів поспіль в одну атаку сам не спрямовує: раптом між вами стіна */
-  const NUM = { back: 0.6, blind: 1.5, rest: 0.16, hold: 1.1, pull: 9, max: 4.2, front: 0.5, far: 32, wait: 4, finger: 30 };
+  const NUM = { back: 0.6, blind: 1.5, rest: 0.16, hold: 1.1, pull: 4.5, soft: 14, max: 3, front: 0.5, far: 32, wait: 4, finger: 30 };
   const DIRECT = { '1,1': 1, '3,1': 1, '3,2': 1, '10,1': 1 }; /* прийоми, що летять просто вперед. Звичайні атаки й струмені такі всі */
-  const self = { d: null, shot: null, auto: null, stats: { shots: 0, drops: 0 } }, a = V3(), b = V3(), v = V3();
+  const self = { d: null, at: null, shot: null, auto: null, stats: { shots: 0, drops: 0 } }, a = V3(), b = V3(), v = V3();
+  let vy = 0, vp = 0; /* швидкість повороту: набирається й гасне, тож ривків нема */
+  /* Камера бою: поки палець не крутить, вона сама довертається, щойно ворог виходить із середини екрана. near і far: на скільки радіан він може відійти від центру зблизька й здалеку.
+     Тримає лише того, кого гравець щойно бачив (see секунд): хто сховався, розчинився в парі чи підкрався непоміченим, того не видає. away: відвів камеру пальцем далі, і вона ворога відпускає, доки він сам не вийде ближче до середини екрана чи не дістане зброєю */
+  const TRACK = { far: 24, see: 3.5, close: 0.13, wide: 0.32, up: 0.15, max: 3.4, away: 1, wait: 0.45 }, met = new Map(); let left = null; /* left: від кого гравець сам відвів камеру */
   let blind = 0, rest = 0, steered = false, holdT = 0, shotT = 0, scanT = 0, used = null, lights = '';
   const cfg = () => Touch.cfg, on = () => isTouch && Touch.steady;
 
@@ -15769,8 +15834,8 @@ const Goal = (() => {
     const l = p.distanceTo(camera.position); b.copy(p).project(camera); if (b.z > 1) return null;
     return { x: (b.x + 1) / 2 * innerWidth, y: (1 - b.y) / 2 * innerHeight, r: innerHeight / 2 * R / (l * Math.tan(camera.fov * 0.00873)) };
   }
-  /* влучив зброєю: камера секунду сама тримає ворога. Дотиком ціль не вибирають. Палець завжди сильніший, а ривок ворога це зриває */
-  function hold(d) { if (!isTouch || !cfg().lock || cfg().scheme === 'classic') return; if (self.d !== d) { blind = 0; steered = false; } self.d = d; holdT = NUM.hold; }
+  /* удар пішов на ворога чи влучив: камера секунду сама тримає його. Дотиком ціль не вибирають. Палець завжди сильніший, а ривок ворога це зриває */
+  function hold(d) { if (!isTouch || !cfg().lock || cfg().scheme === 'classic') return; if (self.d !== d) { blind = 0; steered = false; if (!self.d) vy = vp = 0; } self.d = d; holdT = NUM.hold; if (left === d) left = null; }
   /* self1: дотик припав на власного воїна */
   function tap(x, y, self1) {
     if (!on()) return false;
@@ -15780,8 +15845,21 @@ const Goal = (() => {
     return false;
   }
   function drop(torn) { if (self.d && torn) { const m = marks[0]; if (m) { m.classList.remove('torn'); void m.offsetWidth; m.classList.add('torn'); tornT = 0.28; } } if (self.d) self.stats.drops++; self.d = null; blind = 0; steered = false; }
-  function clear() { drop(); self.shot = self.auto = used = null; if (lights) { lights = ''; Touch.glow([]); } }
+  function clear() { drop(); met.clear(); left = null; self.at = null; vy = vp = 0; self.shot = self.auto = used = null; if (lights) { lights = ''; Touch.glow([]); } }
 
+  /* кого тримати: найближчий ворог, якого гравець щойно бачив на своєму екрані. Поки поруч бігає двійник, камера не підказує, хто справжній */
+  function foe() {
+    if (!isTouch || !cfg().lock || cfg().scheme === 'classic' || Touch.wide() || !Duel.fighting || Umbra.twins[1]) { met.clear(); return null; }
+    const P = Me.st.pos, was = self.at; let best = null, low = 1e9;
+    for (const d of Dummies.list) {
+      if (!d.who || !d.seat || d.twin || d.dead > 0 || BODY[d.seat].st.hideT > 0) { met.delete(d); continue; }
+      Dummies.center(d, a); const L = Math.hypot(a.x - P.x, a.z - P.z), see = Sight.of(d) >= 0.4;
+      if (see) { b.copy(a).project(camera); if (b.z < 1 && Math.abs(b.x) < (left === d ? 0.55 : 1) && Math.abs(b.y) < 1.1) { met.set(d, time); if (left === d) left = null; } }
+      if (!see || L > TRACK.far || !(time - met.get(d) < TRACK.see)) continue;
+      const q = L * (d === was ? 0.6 : 1); if (q < low) { low = q; best = d; }
+    }
+    return best;
+  }
   /* ---------- камера ---------- */
   function step(dt, steer) {
     if (tornT > 0) tornT -= dt;
@@ -15789,16 +15867,18 @@ const Goal = (() => {
     if (Me.st.dead) { clear(); return; }
     if (self.shot && ((shotT -= dt) <= 0 || !alive(self.shot))) self.shot = null;
     if (!on()) ; else if ((scanT -= dt) <= 0) { scanT = 0.08; scan(); } else if (self.auto && !alive(self.auto)) self.auto = null;
-    const d = self.d; if (!d) return;
-    if (!cfg().lock || d.dead > 0 || (holdT -= dt) <= 0 || Aid.slips(d) && holdT < NUM.hold - 0.12) { drop(); return; }
-    const seen = Sight.of(d) >= 0.4; blind = seen ? 0 : blind + dt; if (blind > NUM.blind) { drop(true); return; }
-    const C = Cam.st; Dummies.center(d, a).sub(camera.position); const flat = Math.hypot(a.x, a.z);
-    let y = Math.atan2(a.x, a.z) - C.yaw; y = Math.atan2(Math.sin(y), Math.cos(y)); const u = clamp(Math.atan2(a.y, flat), -0.9, 0.6) - C.pitch;
-    if (steer) { steered = true; rest = NUM.rest; return; }
-    if (steered) { steered = false; if (Math.abs(y) > NUM.back) { drop(true); return; } } /* відпустив далеко від ворога: пішов геть, не тягнемо назад */
-    if ((rest -= dt) > 0 || !seen) return; /* мить чекаємо, щоб удар з відпущеної кнопки полетів туди, куди цілився палець */
-    const turn = (e, m) => clamp(e * NUM.pull, -m, m) * dt;
-    C.yaw += turn(y, NUM.max); C.pitch = clamp(C.pitch + turn(u, NUM.max * 0.5), -1.25, 1.1);
+    if (self.d && (!cfg().lock || self.d.dead > 0 || (holdT -= dt) <= 0 || self.d.who && BODY[self.d.seat].st.hideT > 0)) drop();
+    const auto = !self.d, d = self.d || foe(); if (!d) { vy = vp = 0; steered = steer; self.at = null; return; } self.at = d;
+    const seen = Sight.of(d) >= 0.4; if (!auto) { blind = seen ? 0 : blind + dt; if (blind > NUM.blind) { drop(true); return; } }
+    const C = Cam.st, P = Me.st.pos; Dummies.center(d, a); const px = a.x - P.x, pz = a.z - P.z, L = Math.hypot(px, pz); a.sub(camera.position); const flat = Math.hypot(a.x, a.z), arc = (v) => Math.atan2(Math.sin(v), Math.cos(v));
+    let y = arc(Math.atan2(a.x, a.z) - C.yaw); const u = clamp(Math.atan2(a.y, flat), -0.9, 0.6) - C.pitch;
+    if (Math.abs(y) > 0.8 || flat < 2.5) y = L < 0.7 ? 0 : arc(Math.atan2(px, pz) - C.yaw); /* ворог збоку чи за спиною: рахуємо від воїна, бо біля самої камери кут стрибає */
+    if (steer) { steered = true; rest = L < 4.5 ? NUM.rest : TRACK.wait; vy = vp = 0; return; }
+    if (steered) { steered = false; if (Math.abs(arc(Math.atan2(px, pz) - C.yaw)) > TRACK.away) { met.delete(d); left = d; drop(true); return; } } /* відпустив далеко від ворога: пішов геть, не тягнемо назад */
+    if ((rest -= dt) > 0 || !seen) { vy = vp = 0; return; } /* мить чекаємо, щоб удар з відпущеної кнопки полетів туди, куди цілився палець */
+    const q = 1 - Math.exp(-NUM.soft * dt), to = (e, z, m) => Math.abs(e) <= z ? 0 : clamp((e - Math.sign(e) * z) * NUM.pull, -m, m), z = auto ? lerp(TRACK.close, TRACK.wide, smooth(5, 16, L)) : 0.03;
+    vy += (to(y, z, auto ? TRACK.max : NUM.max) - vy) * q; vp += (to(u, auto ? TRACK.up : 0.05, NUM.max * 0.45) - vp) * q;
+    C.yaw += vy * dt; C.pitch = clamp(C.pitch + vp * dt, -1.25, 1.1);
   }
 
   /* ---------- позначки ---------- */
@@ -16767,7 +16847,7 @@ const Touch = (() => {
   function buildMenu() {
     const mid = document.querySelector('#menu .mid'), el = document.createElement('div'); el.id = 'ctl';
     const sw = (k, name) => `<button class="btn sw" data-w="${k}" role="switch"><i></i>${name}</button>`;
-    el.innerHTML = `<p>Керування</p><div class="schemes">${SCHEMES.map((s) => `<button class="btn" data-m="${s.id}">${s.name}</button>`).join('')}</div><p id="ctlAbout"></p><div class="row">${sw('soft', 'М\'який приціл')}${sw('close', 'Приціл зблизька')}${sw('grip', 'Хватка')}${sw('lock', 'Камера в рукопашній')}${sw('own', 'Удар у свою атаку')}${sw('glow', 'Камені світяться')}<button class="btn" id="padBtn">Розкладка кнопок</button></div>`;
+    el.innerHTML = `<p>Керування</p><div class="schemes">${SCHEMES.map((s) => `<button class="btn" data-m="${s.id}">${s.name}</button>`).join('')}</div><p id="ctlAbout"></p><div class="row">${sw('soft', 'М\'який приціл')}${sw('close', 'Приціл зблизька')}${sw('grip', 'Хватка')}${sw('lock', 'Камера бою')}${sw('own', 'Удар у свою атаку')}${sw('glow', 'Камені світяться')}<button class="btn" id="padBtn">Розкладка кнопок</button></div>`;
     mid.insertBefore(el, mid.firstChild);
     const row = $('sens').parentNode; el.append(row.previousElementSibling, row); /* чутливість теж належить до керування */
     el.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => {
@@ -16775,7 +16855,7 @@ const Touch = (() => {
       const s = SCHEMES.find((q) => q.id === cfg.scheme); UI.toast(s.name, s.about, '#f2c66d', false, 4.5);
     }));
     const notes = { soft: 'М\'який приціл: біля ворога, якого видно, камера повертається повільніше. Сама не наводиться.', close: 'Приціл зблизька: поки збираєш атаку, камера підходить до плеча.', grip: 'Хватка: поки б\'єш ворога, камера сама довертається за ним. Ривок чи схованка її зриває.',
-      lock: 'Камера в рукопашній: влучив зброєю, і вона секунду сама тримає ворога. Повів пальцем, і камера твоя.', own: 'Удар у свою атаку: якщо камінь щось дає з твоєю хвилею чи вихором, удар летить туди сам. Вимкнув: торкай атаку пальцем.', glow: 'Камені світяться: видно, який камінь поєднається з твоєю атакою перед прицілом.' };
+      lock: 'Камера бою: сама тримає в кадрі ворога, якого ти бачиш. Повів пальцем, і камера твоя.', own: 'Удар у свою атаку: якщо камінь щось дає з твоєю хвилею чи вихором, удар летить туди сам. Вимкнув: торкай атаку пальцем.', glow: 'Камені світяться: видно, який камінь поєднається з твоєю атакою перед прицілом.' };
     el.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', () => { const k = b.dataset.w; cfg[k] = !cfg[k]; save(); drawMenu(); $('ctlAbout').textContent = notes[k]; }));
     $('padBtn').addEventListener('click', () => App.open('padEdit'));
     $('sens').value = cfg.sens; $('sens').addEventListener('input', (e) => { cfg.sens = +e.target.value; save(); });
@@ -17386,6 +17466,7 @@ const Input = (() => {
     inp.camYaw = Cam.st.yaw;
     inp.element = Abilities.element;
     if (Duel.frozen || Me.st.openT > 0) { inp.mx = inp.mz = 0; inp.jump = inp.dash = inp.attack = inp.rmb = inp.q = inp.e = inp.qHeld = inp.eHeld = inp.jumpHeld = inp.rmbPressed = inp.attackPressed = inp.rapid = inp.gather = inp.weapon = inp.weaponPressed = false; }
+    else if (Me.st.flinchT > 0 && !inp.dash) inp.jump = inp.attack = inp.rmb = inp.q = inp.e = inp.qHeld = inp.eHeld = inp.jumpHeld = inp.rmbPressed = inp.attackPressed = inp.rapid = inp.gather = inp.weapon = inp.weaponPressed = false; /* дістав зброєю: вирватись можна лише ривком */
     return inp;
   }
   function consume() { inp.plain = inp.jump = inp.dash = inp.q = inp.e = inp.rmbPressed = inp.attackPressed = inp.weaponPressed = false; }
